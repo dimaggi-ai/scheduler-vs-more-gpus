@@ -580,20 +580,23 @@ class BridgeTests(unittest.TestCase):
         expected = bridge.evaluate(data)
         real = bridge._evaluate_envelope
 
-        def inconsistent_parent(scenario, path):
-            result = real(scenario, path)
-            if path == '$.parent_envelope':
-                result['metrics']['kv_budget_bytes'] -= 1
-            return result
+        self.assertEqual(expected['status'], 'simulated')
+        for delta in (-1, 1):
+            with self.subTest(parent_budget_delta_bytes=delta):
+                def inconsistent_parent(scenario, path):
+                    result = real(scenario, path)
+                    if path == '$.parent_envelope':
+                        result['metrics']['kv_budget_bytes'] += delta
+                    return result
 
-        with patch.object(bridge, '_evaluate_envelope', side_effect=inconsistent_parent), \
-                patch.object(bridge.inference, 'simulate') as engine:
-            refused = bridge.evaluate(data)
-            self.assertEqual(refused['status'], 'refused')
-            self.assertEqual(refused['code'], 'bridge_consistency_violation')
-            engine.assert_not_called()
-        self.assertEqual(bridge.evaluate(data), expected)
-        self.assertEqual(data, fixture())
+                with patch.object(bridge, '_evaluate_envelope', side_effect=inconsistent_parent), \
+                        patch.object(bridge.inference, 'simulate') as engine:
+                    refused = bridge.evaluate(data)
+                    self.assertEqual(refused['status'], 'refused')
+                    self.assertEqual(refused['code'], 'bridge_consistency_violation')
+                    engine.assert_not_called()
+                self.assertEqual(bridge.evaluate(data), expected)
+                self.assertEqual(data, fixture())
 
     def test_child_engine_consistency_and_engine_errors(self):
         real=kv_envelope.evaluate
