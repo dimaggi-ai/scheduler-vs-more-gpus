@@ -25,6 +25,35 @@ class ReservationTests(unittest.TestCase):
         self.assertLessEqual(a['peak_reserved_bytes'], budget)
         self.assertGreaterEqual(a['peak_reserved_bytes'], 0)
 
+    def test_explicit_request_subclass_refusal_and_recovery(self):
+        class DerivedRequest(Request):
+            pass
+        with self.assertRaisesRegex(ValueError, '^explicit mode requires Request values$'):
+            run([DerivedRequest(0,16,1)], [78])
+        self.assertFalse(run([Request(0,16,1)], [78])['requests'][0]['rejected'])
+
+    def test_reservation_vector_subclasses_refused_and_plain_vectors_recover(self):
+        class ReservationList(list):
+            pass
+        class ReservationTuple(tuple):
+            pass
+        for subclass, plain in ((ReservationList, list), (ReservationTuple, tuple)):
+            with self.subTest(vector=subclass.__name__):
+                with self.assertRaisesRegex(ValueError,
+                        '^request_reservations_bytes must be a finite list or tuple$'):
+                    run([Request(0,16,1)], subclass([78]))
+                self.assertFalse(run([Request(0,16,1)], plain([78]))['requests'][0]['rejected'])
+
+    def test_peak_reservation_retains_earlier_larger_cohort(self):
+        # Budget = 216 HBM - 10 weights - 50 global = 156 bytes.
+        # Two initial 78-byte requests fill it; a later 40-byte request must
+        # not overwrite that historical peak after the first cohort completes.
+        result = run([Request(0,16,1), Request(0,16,1), Request(100,16,1)],
+                     [78,78,40], hbm=216, global_bytes=50)
+        self.assertFalse(any(request['rejected'] for request in result['requests']))
+        self.assertEqual(result['memory_accounting']['peak_reserved_bytes'], 156)
+        self.assert_accounting(result, 156, [78,78,40])
+
     def test_full_fit_one_byte_short_and_queue_completion(self):
         requests = [Request(0,16,1)] * 2
         a = run(requests, [78,78]); b = run(requests, [78,78], hbm=215)
