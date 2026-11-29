@@ -76,7 +76,7 @@ Raw bridge input SHA-256 binds exact supplied JSON bytes. Canonical SHA-256 uses
 
 The embedded parent's digest identifies its canonical object, not an upstream raw file. Each derived child retains its parent canonical digest, minimal demand patch, canonical child digest, formula version, metrics and original request indices. Request mappings retain IDs, original indices, declared request fields, context bounds and reservations after arrival sorting.
 
-Expected engine commit `2b013ff94699f549300d8c9c6ae34d7447c63982` and envelope commit `37080402c0df716dd9a379f3858eeaa6c73197c5`, plus source SHA-256 values, are build attribution only. The bridge does not read installed source files or verify these pins at runtime: `runtime_source_verified=false`. Independent source review does not constitute designated technical qualification or product acceptance.
+Historical reviewed engine commit `2b013ff94699f549300d8c9c6ae34d7447c63982` and envelope commit `37080402c0df716dd9a379f3858eeaa6c73197c5`, plus source SHA-256 values, are historical reviewed-source attribution, not identities of the current composed or installed files. The composed envelope may differ from this historical source; these fields do not claim otherwise. Field names and pins are retained for compatibility. The bridge does not read installed source files or verify these pins at runtime: `runtime_source_verified=false`. Independent source review does not constitute designated technical qualification or product acceptance.
 
 ## File lifecycle and limits
 

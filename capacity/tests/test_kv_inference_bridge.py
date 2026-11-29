@@ -575,6 +575,26 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.evaluate(fixture())['schema'],
                          'capacity-kv-inference-bridge-result/v1')
 
+    def test_parent_budget_consistency_refuses_before_engine_and_recovers(self):
+        data = fixture()
+        expected = bridge.evaluate(data)
+        real = bridge._evaluate_envelope
+
+        def inconsistent_parent(scenario, path):
+            result = real(scenario, path)
+            if path == '$.parent_envelope':
+                result['metrics']['kv_budget_bytes'] -= 1
+            return result
+
+        with patch.object(bridge, '_evaluate_envelope', side_effect=inconsistent_parent), \
+                patch.object(bridge.inference, 'simulate') as engine:
+            refused = bridge.evaluate(data)
+            self.assertEqual(refused['status'], 'refused')
+            self.assertEqual(refused['code'], 'bridge_consistency_violation')
+            engine.assert_not_called()
+        self.assertEqual(bridge.evaluate(data), expected)
+        self.assertEqual(data, fixture())
+
     def test_child_engine_consistency_and_engine_errors(self):
         real=kv_envelope.evaluate
         for key,value in [('kv_budget_bytes',155),('feasible',False),('kv_bytes_per_token',4)]:

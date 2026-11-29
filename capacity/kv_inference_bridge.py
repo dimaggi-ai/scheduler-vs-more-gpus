@@ -20,7 +20,7 @@ MAX_NODES = 8192
 MAX_INTEGER = 2**53 - 1
 ATTRIBUTION = {
     'runtime_source_verified': False,
-    'meaning': 'Expected build attribution only; installed source bytes are not verified.',
+    'meaning': 'Historical reviewed-source attribution only; these pins do not identify current composed or installed source bytes.',
     'engine_commit': '2b013ff94699f549300d8c9c6ae34d7447c63982',
     'engine_sha256': 'ee5bbf74aa4de25f961cf8c9f81c817efef8b954cc0333aded45e7afd6f505c8',
     'envelope_commit': '37080402c0df716dd9a379f3858eeaa6c73197c5',
