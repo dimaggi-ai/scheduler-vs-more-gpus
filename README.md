@@ -98,7 +98,7 @@ product, and its research results do not depend on one.
 
 The [simulator](sim/) runs a 1,024-GPU cluster for 30 days under four scenarios (steady state; a daily 4 h power contraction to 75%; Meta-rate node failures; all of it plus inference surges). The workload is calibrated to Meta's published job-size findings — most jobs tiny, most GPU-time in large jobs [34] — and all three policies face the *identical* job stream and events:
 
-- **rigid-fifo** — FIFO + backfill, rigid sizes, no preemption, peak-provisioned inference reservation; sheds power by emergency-killing newest jobs. A conservative Slurm configuration.
+- **rigid-fifo** — FIFO-ordered current-fit scan, rigid sizes, no preemption, peak-provisioned inference reservation; sheds power by emergency-killing newest jobs. Later fitting jobs may start while a blocked head job waits. The model implements no future reservation for that head job and no starvation bound; it is a synthetic baseline, not a qualified Slurm configuration.
 - **tiered-preemption** — adds Borg-style priority tiers and graceful checkpoint-preemption [25]. Still rigid sizes, still peak-provisioned.
 - **intent-closed-loop** — the carrier-network pattern (§5): a 15-minute controller tracks inference demand with 10% headroom instead of peak-provisioning, shrinks elastic training jobs before escalating to graceful preemption, and degrades in a declared hierarchy under scarcity.
 

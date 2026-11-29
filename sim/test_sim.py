@@ -4,12 +4,40 @@ import math
 
 from simulator import (
     Config,
+    Job,
     Simulation,
     expected_gpu_hours_per_job,
     SIZE_PROBS,
     MEAN_DURATION_H,
     capped_lognormal_mean, DURATION_LOG_SIGMA, MAX_DURATION_H,
 )
+
+
+def test_rigid_current_fit_skips_blocked_head_and_recovers_with_capacity():
+    """A fitting later job starts without reserving capacity for the head."""
+    sim = Simulation(Config(horizon_days=1, seed=7), "rigid-fifo")
+    sim.inf_alloc = 0.0
+    head = Job(jid=1, size=8, work=80.0, submit_step=0,
+               tier="batch", elastic=False, min_size=8)
+    later = Job(jid=2, size=2, work=20.0, submit_step=0,
+                tier="batch", elastic=False, min_size=2)
+    sim.queue = [head, later]
+    sim._admit(cap=2, t=1)
+    assert sim.queue == [head]
+    assert sim.running == [later]
+    assert head.status == "QUEUED" and head.first_start_step is None
+    assert later.status == "RUNNING" and later.alloc == 2
+    assert sim.train_alloc() == 2
+
+    # Repeating the same capacity does not invent space or start the head.
+    sim._admit(cap=2, t=2)
+    assert sim.queue == [head] and sim.running == [later]
+    # Restored capacity admits the waiting head while preserving the later job.
+    sim._admit(cap=10, t=3)
+    assert sim.queue == [] and sim.running == [later, head]
+    assert head.status == "RUNNING" and head.alloc == 8
+    assert head.first_start_step == 3 and later.first_start_step == 1
+    assert sim.train_alloc() == 10
 
 
 def test_size_distribution_meta_shaped():
