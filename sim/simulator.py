@@ -375,8 +375,9 @@ class Simulation:
 
         A blocked head does not reserve future capacity: later fitting jobs may
         start. This implements neither a future head reservation nor a waiting
-        time/starvation bound. The intent policy may also start elastic jobs at
-        their minimum size when their full request does not fit.
+        time/starvation bound. The intent policy may also start elastic jobs with
+        the remaining budget when their full request does not fit, provided
+        that budget meets their minimum size.
         """
         budget = cap - int(self.inf_alloc) - self.train_alloc()
         if budget <= 0:
