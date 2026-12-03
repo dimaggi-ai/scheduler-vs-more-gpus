@@ -40,6 +40,56 @@ def test_rigid_current_fit_skips_blocked_head_and_recovers_with_capacity():
     assert sim.train_alloc() == 10
 
 
+def test_rigid_admission_spends_budget_once_and_recovers_with_capacity():
+    """A second fitting request cannot reuse GPUs spent in the same scan."""
+    sim = Simulation(Config(horizon_days=1, seed=7), "rigid-fifo")
+    sim.inf_alloc = 0.0
+    first = Job(jid=1, size=2, work=20.0, submit_step=0,
+                tier="batch", elastic=False, min_size=2)
+    second = Job(jid=2, size=2, work=20.0, submit_step=0,
+                 tier="batch", elastic=False, min_size=2)
+    sim.queue = [first, second]
+    sim._admit(cap=2, t=1)
+    assert sim.train_alloc() == 2
+    assert sim.running == [first] and sim.queue == [second]
+    assert second.status == "QUEUED" and second.first_start_step is None
+
+    sim._admit(cap=2, t=2)
+    assert sim.running == [first] and sim.queue == [second]
+    sim._admit(cap=4, t=3)
+    assert sim.train_alloc() == 4
+    assert sim.running == [first, second] and sim.queue == []
+    assert first.alloc == second.alloc == 2
+    assert first.first_start_step == 1 and second.first_start_step == 3
+
+
+def test_elastic_admission_uses_remaining_budget_then_restores_full_size():
+    """Minimum size gates admission; it is not the shrunk allocation target."""
+    sim = Simulation(Config(horizon_days=1, seed=7), "intent-closed-loop")
+    sim.inf_alloc = 1.0
+    running = Job(jid=1, size=2, work=20.0, submit_step=0,
+                  tier="batch", elastic=False, min_size=2)
+    elastic = Job(jid=2, size=8, work=80.0, submit_step=0,
+                  tier="batch", elastic=True, min_size=2)
+    sim._start(running, 2, t=0)
+    sim.queue = [elastic]
+    # Only one GPU remains after inference and the running job: below minimum.
+    sim._admit(cap=4, t=1)
+    assert sim.queue == [elastic] and sim.running == [running]
+    assert elastic.status == "QUEUED" and elastic.first_start_step is None
+    # Four GPUs remain, strictly between minimum 2 and requested size 8.
+    sim._admit(cap=7, t=2)
+    assert sim.queue == [] and sim.running == [running, elastic]
+    assert elastic.alloc == 4 and elastic.first_start_step == 2
+    assert sim.train_alloc() + int(sim.inf_alloc) == 7
+    sim._intent_restore(cap=7, t=100)
+    assert elastic.alloc == 4
+    sim._intent_restore(cap=11, t=101)
+    assert elastic.alloc == 8 and running.alloc == 2
+    assert sim.train_alloc() + int(sim.inf_alloc) == 11
+    assert elastic.first_start_step == 2
+
+
 def test_size_distribution_meta_shaped():
     """Job mix must reproduce Meta's shape: most jobs small, most GPU-time large."""
     assert math.isclose(sum(p for _, p in SIZE_PROBS), 1.0, abs_tol=1e-9)
