@@ -37,7 +37,7 @@ The allocation plane can originate losses or amplify an underlying failure. Harv
 
 A discrete-event simulator steps a 1,024-GPU cluster in 5-minute increments for 30 days. The workload is synthetic and informed by Meta's reported job-size shape — many small jobs and a large-job share of GPU-time [34] — rather than a replay of Meta's production trace. Four scenarios are defined independently: **S1** steady state; **S2** daily 4-hour power contraction to 75%; **S3** node failures using Meta's published RSC-1 input rate; **S4** power contraction, failures and inference surges together. Three policies face the same seeded jobs and events:
 
-- **rigid-fifo:** FIFO plus backfill, rigid sizes, no preemption, an inference reservation sized to the diurnal peak plus 5%; emergency-kills the newest jobs when necessary to meet the power envelope. This models a conservative configuration, not a benchmark of a Slurm binary.
+- **rigid-fifo:** FIFO-ordered current-fit scan, rigid sizes, no preemption, an inference reservation sized to the diurnal peak plus 5%; emergency-kills the newest jobs when necessary to meet the power envelope. Later fitting jobs may start while a blocked head job waits. This synthetic baseline implements no future reservation for that head job and no starvation bound; it is not a qualified Slurm configuration or a benchmark of a Slurm binary.
 - **tiered-preemption:** adds priority tiers and graceful checkpoint-preemption. Sizes and inference reservations remain fixed.
 - **intent-closed-loop:** a 15-minute controller tracks inference demand with 10% headroom, shrinks elastic training jobs before escalating to graceful preemption, and uses a declared class hierarchy under scarcity.
 

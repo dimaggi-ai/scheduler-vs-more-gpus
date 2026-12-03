@@ -3,11 +3,13 @@
 
 Compares three allocation policies on the same workload, cluster, and events:
 
-  rigid-fifo         FIFO + backfill, rigid job sizes, no preemption, fixed
+  rigid-fifo         FIFO-ordered current-fit scan, rigid job sizes, no preemption, fixed
                      peak-provisioned inference reservation. Power contraction
                      is handled by emergency-killing the newest training jobs
-                     (work since last checkpoint is lost). Approximates a
-                     conservative Slurm configuration.
+                     (work since last checkpoint is lost). Later fitting jobs
+                     may start while the head waits; no future head reservation
+                     or starvation bound is implemented. This is a synthetic
+                     baseline, not a qualified Slurm configuration.
   tiered-preemption  Adds Borg-style priority tiers (inference > batch >
                      best-effort) and graceful checkpoint-preemption, still
                      rigid sizes and a fixed inference reservation.
@@ -369,7 +371,14 @@ class Simulation:
             self._stop(newest, graceful=False, t=t)
 
     def _admit(self, cap: int, t: int) -> None:
-        """FIFO + backfill admission from the queue."""
+        """Scan the queue in order and admit jobs that fit current capacity.
+
+        A blocked head does not reserve future capacity: later fitting jobs may
+        start. This implements neither a future head reservation nor a waiting
+        time/starvation bound. The intent policy may also start elastic jobs with
+        the remaining budget when their full request does not fit, provided
+        that budget meets their minimum size.
+        """
         budget = cap - int(self.inf_alloc) - self.train_alloc()
         if budget <= 0:
             return
