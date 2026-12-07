@@ -18,6 +18,7 @@ jobs:
         run: |
           python3 calculator/test_stranded_capacity.py
           python3 calculator/test_calculator_validation.py -v
+          python3 calculator/test_fabric_qualification.py -v
       - name: Capacity interface and existing placement contracts
         run: |
           pip install -r capacity/requirements.txt -r capacity/integration-requirements.txt pytest

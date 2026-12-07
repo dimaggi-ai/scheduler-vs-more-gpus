@@ -1,0 +1,199 @@
+{
+ "tracker": "internal tracker #143",
+ "evidence_class": "scenario",
+ "note": "GPU-hours are unchanged by qualification; status states whether they may be reported as coherent-cluster capacity.",
+ "rows": [
+  {
+   "preset": "harvard-aug2026",
+   "gpus": 1000,
+   "profile": "(none)",
+   "usable_gpu_hours": 716300.0,
+   "stranded_gpu_hours": 3700.0000000000186,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "harvard-aug2026",
+   "gpus": 1000,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 716300.0,
+   "stranded_gpu_hours": 3700.0000000000186,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "harvard-aug2026",
+   "gpus": 1000,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 716300.0,
+   "stranded_gpu_hours": 3700.0000000000186,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "harvard-aug2026",
+   "gpus": 1000,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 716300.0,
+   "stranded_gpu_hours": 3700.0000000000186,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "harvard-may2026",
+   "gpus": 1000,
+   "profile": "(none)",
+   "usable_gpu_hours": 709308.3333333334,
+   "stranded_gpu_hours": 10691.666666666686,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "harvard-may2026",
+   "gpus": 1000,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 709308.3333333334,
+   "stranded_gpu_hours": 10691.666666666686,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "harvard-may2026",
+   "gpus": 1000,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 709308.3333333334,
+   "stranded_gpu_hours": 10691.666666666686,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "harvard-may2026",
+   "gpus": 1000,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 709308.3333333334,
+   "stranded_gpu_hours": 10691.666666666686,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "assumed-productivity-90",
+   "gpus": 16000,
+   "profile": "(none)",
+   "usable_gpu_hours": 10368000.0,
+   "stranded_gpu_hours": 1151999.9999999998,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "assumed-productivity-90",
+   "gpus": 16000,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 10368000.0,
+   "stranded_gpu_hours": 1151999.9999999998,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "assumed-productivity-90",
+   "gpus": 16000,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 10368000.0,
+   "stranded_gpu_hours": 1151999.9999999998,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "assumed-productivity-90",
+   "gpus": 16000,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 10368000.0,
+   "stranded_gpu_hours": 1151999.9999999998,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "alibaba-high-priority",
+   "gpus": 155410,
+   "profile": "(none)",
+   "usable_gpu_hours": 76088736.0,
+   "stranded_gpu_hours": 35806463.99999999,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "alibaba-high-priority",
+   "gpus": 155410,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 76088736.0,
+   "stranded_gpu_hours": 35806463.99999999,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "alibaba-high-priority",
+   "gpus": 155410,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 76088736.0,
+   "stranded_gpu_hours": 35806463.99999999,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "alibaba-high-priority",
+   "gpus": 155410,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 76088736.0,
+   "stranded_gpu_hours": 35806463.99999999,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "alibaba-with-interruptible",
+   "gpus": 155410,
+   "profile": "(none)",
+   "usable_gpu_hours": 104062536.0,
+   "stranded_gpu_hours": 7832663.999999994,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "alibaba-with-interruptible",
+   "gpus": 155410,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 104062536.0,
+   "stranded_gpu_hours": 7832663.999999994,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "alibaba-with-interruptible",
+   "gpus": 155410,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 104062536.0,
+   "stranded_gpu_hours": 7832663.999999994,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "alibaba-with-interruptible",
+   "gpus": 155410,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 104062536.0,
+   "stranded_gpu_hours": 7832663.999999994,
+   "fabric_status": "REFUSED (fleet exceeds one fabric)"
+  },
+  {
+   "preset": "typical-composite",
+   "gpus": 4096,
+   "profile": "(none)",
+   "usable_gpu_hours": 2111569.9200000004,
+   "stranded_gpu_hours": 837550.0799999997,
+   "fabric_status": "UNQUALIFIED"
+  },
+  {
+   "preset": "typical-composite",
+   "gpus": 4096,
+   "profile": "gb300-nvl72-800g",
+   "usable_gpu_hours": 2111569.9200000004,
+   "stranded_gpu_hours": 837550.0799999997,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "typical-composite",
+   "gpus": 4096,
+   "profile": "hgx-h100-8gpu-400g-roce",
+   "usable_gpu_hours": 2111569.9200000004,
+   "stranded_gpu_hours": 837550.0799999997,
+   "fabric_status": "QUALIFIED"
+  },
+  {
+   "preset": "typical-composite",
+   "gpus": 4096,
+   "profile": "vera-rubin-nvl72-1600g",
+   "usable_gpu_hours": 2111569.9200000004,
+   "stranded_gpu_hours": 837550.0799999997,
+   "fabric_status": "QUALIFIED"
+  }
+ ]
+}

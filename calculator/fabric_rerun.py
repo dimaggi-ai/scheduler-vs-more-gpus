@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Rerun every calculator preset against each shipped fabric profile (tracker #143).
+
+GPU-hour arithmetic does not depend on the fabric. What changes is whether a
+result may be reported as coherent-cluster capacity:
+- QUALIFIED when the fleet fits within one fabric;
+- REFUSED when the fleet is larger than one fabric's limit;
+- UNQUALIFIED when no profile is given.
+
+Writes calculator/fabric_rerun.json. SIMULATED/scenario evidence only.
+"""
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from fabric import FabricQualificationError, load_profile, qualification  # noqa: E402
+from stranded_capacity import LEGACY_PRESET_ALIASES, PRESETS, compute  # noqa: E402
+
+rows = []
+profiles = {p.stem: load_profile(p) for p in sorted((HERE / "fabric_profiles").glob("*.json"))}
+for name, s in PRESETS.items():
+    if name in LEGACY_PRESET_ALIASES:
+        continue
+    r = compute(s)
+    for pid, prof in [(None, None), *profiles.items()]:
+        try:
+            status = qualification(s.gpus, prof)["status"]
+        except FabricQualificationError:
+            status = "REFUSED (fleet exceeds one fabric)"
+        rows.append({"preset": name, "gpus": s.gpus, "profile": pid or "(none)", "usable_gpu_hours": r.usable_gpu_hours,
+                     "stranded_gpu_hours": r.stranded_gpu_hours, "fabric_status": status})
+out = {"tracker": "internal tracker #143", "evidence_class": "scenario",
+       "note": "GPU-hours are unchanged by qualification; status states whether they may be reported as coherent-cluster capacity.",
+       "rows": rows}
+(HERE / "fabric_rerun.json").write_text(json.dumps(out, indent=1) + "\n")
+for x in rows:
+    print(f"{x['preset']:28} {x['gpus']:>7} {x['profile']:24} usable {x['usable_gpu_hours']:>14,.0f}  {x['fabric_status']}")

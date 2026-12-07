@@ -288,7 +288,7 @@
       "path": "sim/sensitivity.py"
     },
     {
-      "sha256": "ee5bbf74aa4de25f961cf8c9f81c817efef8b954cc0333aded45e7afd6f505c8",
+      "sha256": "6d22fb544991bff0611bbadc6504120c719096ff3c02d0448c91c36765f03221",
       "path": "capacity/inference.py"
     },
     {

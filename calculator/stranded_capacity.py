@@ -36,6 +36,8 @@ import json
 import math
 import sys
 
+from fabric import FabricQualificationError, load_profile, qualification
+
 
 @dataclasses.dataclass(frozen=True)
 class Scenario:
@@ -248,6 +250,17 @@ def format_result(s: Scenario, r: Result) -> str:
     return "\n".join(lines)
 
 
+def format_fabric(fq: dict) -> str:
+    if fq["status"] != "QUALIFIED":
+        return ("  fabric: UNQUALIFIED: usable GPU-hours count accelerators, not a coherent cluster "
+                "(pass --fabric PROFILE.json)")
+    up, out = fq["scale_up"], fq["scale_out"]
+    return (f"  fabric: {fq['profile_id']} (oldest source {fq['oldest_as_of']}): scale-up domain "
+            f"{up['domain_size']} x {up['bandwidth_gbps_per_accelerator_unidirectional']:,.0f} Gb/s, "
+            f"scale-out {out['bandwidth_gbps_per_accelerator']:,.0f} Gb/s per GPU at 1:{out['oversubscription']:g}, "
+            f"max {out['max_accelerators_per_fabric']:,} GPUs per fabric")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--preset", choices=sorted(PRESETS), help="run a worked example")
@@ -261,6 +274,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--productive-ratio", type=float)
     ap.add_argument("--usd-per-gpu-hour", type=float)
     ap.add_argument("--json", action="store_true", help="emit JSON instead of text")
+    ap.add_argument("--fabric", metavar="PROFILE.json",
+                    help="fabric-qualification/v1 profile the GPU-hours assume (see calculator/fabric_profiles/)")
+    ap.add_argument("--require-fabric", action="store_true",
+                    help="refuse to report capacity without a qualifying fabric profile")
     args = ap.parse_args(argv)
 
     if args.list_presets:
@@ -287,12 +304,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             ap.error("provide --preset or --gpus (or --list-presets)")
 
+        if args.require_fabric and not args.fabric:
+            raise FabricQualificationError(
+                "--require-fabric: no fabric profile given; capacity means a coherent cluster, not an accelerator count")
+        profile = load_profile(args.fabric) if args.fabric else None
         r = compute(s)
+        fq = qualification(s.gpus, profile)
         if args.json:
-            output = json.dumps({"scenario": dataclasses.asdict(s), "result": r.as_dict()},
-                                indent=2, allow_nan=False)
+            output = json.dumps({"scenario": dataclasses.asdict(s), "result": r.as_dict(),
+                                 "fabric_qualification": fq}, indent=2, allow_nan=False)
         else:
-            output = format_result(s, r)
+            output = format_result(s, r) + "\n" + format_fabric(fq)
+    except OSError as exc:
+        print("REFUSE: cannot read fabric profile: " + str(exc), file=sys.stderr)
+        return 2
     except (ValueError, OverflowError) as exc:
         print("REFUSE: " + str(exc), file=sys.stderr)
         return 2
