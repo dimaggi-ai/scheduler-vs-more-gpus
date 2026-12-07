@@ -3,6 +3,12 @@
 Prefill is compute-bound; batched decode is a compute/HBM roofline. FCFS
 prefill batches and decode iterations share one serialized device. No measured
 vLLM/SGLang performance, attention kernel calibration or cache router is claimed.
+
+Fabric scope (tracker #143): this envelope models one device. It is not a
+cluster-capacity claim. It has no scale-up or scale-out fabric, no
+tensor/expert parallelism and no disaggregated prefill/decode across devices.
+Multi-device capacity must be qualified by a fabric-qualification/v1 profile;
+see docs/fabric-qualification.md.
 """
 from dataclasses import dataclass,asdict
 import math
