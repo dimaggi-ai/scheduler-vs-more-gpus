@@ -40,7 +40,7 @@ warnings. Actual browser rendering was **blocked by the browser security policy*
 for local file preview; no alternate browser/server was used to circumvent it.
 No screenshot or visual-readiness claim. User may open the local HTML manually.
 
-Claude exact-source review, Dmitry/Ronnie acceptance, browser visual verification
+Claude exact-source review, dimaggi-cto agent and Ronnie acceptance, browser visual verification
 and release remain open. Isolated chaos qualification is assigned by task105;
 these software refusal tests are supplementary, not host/network-isolation proof.
 

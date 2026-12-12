@@ -135,7 +135,7 @@ this utility does not compare or choose a winner. Agents cannot rewrite criteria
 self-promote, authorize consequential action or transform simulated results into
 production evidence. Existing Tool Guard/harness controls still apply when an
 agent invokes the command. Independent exact-source review and designated
-Dmitry/Ronnie acceptance remain required for product qualification and release.
+dimaggi-cto agent and Ronnie acceptance remain required for product qualification and release.
 
 Tests include a hand-computed oracle, exact-fit/one-byte deficit/negative budget,
 GQA/MHA head changes, precision/metadata accounting, refusal, missing evidence,
