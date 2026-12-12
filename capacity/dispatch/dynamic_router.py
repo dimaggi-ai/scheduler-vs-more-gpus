@@ -3,9 +3,13 @@
 Pure Python 3 standard-library implementation of a coherent-cluster request
 router for disaggregated prefill/decode (P/D) and unified inference pods.
 
-Coherent Clusters Standard (dated 2026-12-08):
+Coherent Clusters Standard & Contract v1 (dated 2026-12-12):
 - Capacity is counted as coherent clusters, never raw accelerator counts.
-- Multi-site/regional inventories and unqualified fabrics are explicitly refused.
+- Every fabric-qualification gate calls local ``check_workload_requirements``
+  (Contract v1) with explicit raw fabric parameters and explicit workload
+  requirements (no field defaults, no silent coercion).
+- Multi-site/regional inventories and unqualified fabrics are explicitly refused
+  with exact reason codes.
 - Non-finite (NaN/Inf) or negative numeric inputs are rejected fail-closed.
 - All benchmark and simulation outputs are labeled ``SIMULATED``.
 """
@@ -19,8 +23,24 @@ import math
 import random
 from typing import Any, Mapping, Sequence
 
-ASSUMPTIONS_DATE = "2026-12-08"
+try:
+    from .fabric_contract import CONTRACT_VERSION, check_workload_requirements
+except ImportError:  # pragma: no cover - direct script execution
+    from fabric_contract import CONTRACT_VERSION, check_workload_requirements
+
+ASSUMPTIONS_DATE = "2026-12-12"
 EVIDENCE_CLASS = "SIMULATED"
+
+# ASSUMPTION (SIMULATED, 2026-12-12): synthetic inference-routing workload
+# requirements used only by the offline simulation/benchmark helper.
+# Replaces the former hardcoded oversubscription_ratio > 4.0 rule with
+# max_oversubscription: 4.0 under Contract v1.
+SIMULATION_DISPATCH_REQUIREMENTS: dict[str, Any] = {
+    "min_scale_up_domain": 8,
+    "min_scale_out_gbps_per_accel": 100.0,
+    "min_checkpoint_gbps_per_accel": 1.0,
+    "max_oversubscription": 4.0,
+}
 
 
 class FabricStatus(str, Enum):
@@ -106,28 +126,32 @@ def _require_positive_int(name: str, value: int) -> int:
 
 @dataclass(frozen=True)
 class FabricProfile:
-    """Dated fabric assumptions for a coherent cluster pod.
+    """Explicit dated fabric parameters for a coherent cluster pod (no defaults).
 
-    A regional or multi-site inventory (`is_single_coherent_site=False`) is
+    All four Contract v1 fabric gate values (``scale_up_domain``,
+    ``scale_out_gbps_per_accel``, ``oversubscription``,
+    ``checkpoint_gbps_per_accel``) are stored raw with no type coercion and
+    forwarded directly to ``check_workload_requirements``.
+    A regional or multi-site inventory (``is_single_coherent_site=False``) is
     never treated as one interconnected fabric and is refused automatically.
     """
 
-    scale_up_domain: str = "NVLink5/NVSwitch"
-    scale_out_network: str = "InfiniBand-NDR-400G"
-    bandwidth_gbps_per_accel: float = 400.0
-    oversubscription_ratio: float = 1.0
-    checkpoint_storage_gbps: float = 200.0
-    is_single_coherent_site: bool = True
-    assumptions_date: str = ASSUMPTIONS_DATE
+    scale_up_domain: int
+    scale_out_gbps_per_accel: float | int
+    oversubscription: float | int
+    checkpoint_gbps_per_accel: float | int | None
+    is_single_coherent_site: bool
+    scale_out_network: str
+    assumptions_date: str
 
-    def __post_init__(self) -> None:
-        _require_positive("bandwidth_gbps_per_accel", self.bandwidth_gbps_per_accel)
-        oversub = _require_positive("oversubscription_ratio", self.oversubscription_ratio)
-        if oversub < 1.0:
-            raise RoutingValidationError(
-                f"oversubscription_ratio must be >= 1.0 (got {oversub})"
-            )
-        _require_positive("checkpoint_storage_gbps", self.checkpoint_storage_gbps)
+    def to_contract_fabric(self) -> dict[str, Any]:
+        """Return the exact 4-key Contract v1 fabric dict with raw values."""
+        return {
+            "scale_up_domain": self.scale_up_domain,
+            "scale_out_gbps_per_accel": self.scale_out_gbps_per_accel,
+            "oversubscription": self.oversubscription,
+            "checkpoint_gbps_per_accel": self.checkpoint_gbps_per_accel,
+        }
 
 
 @dataclass
@@ -197,18 +221,18 @@ class CircuitBreaker:
 
 @dataclass
 class CoherentPod:
-    """A coherent inference/training pod within a single qualified fabric."""
+    """A coherent inference/training pod with an explicit FabricProfile (no default)."""
 
     pod_id: str
     fabric_status: FabricStatus
     role: PodRole
+    fabric_profile: FabricProfile
     kv_prefix_hashes: set[str] = field(default_factory=set)
     queue_depth: int = 0
     rdma_congestion_ratio: float = 0.0
     max_queue_depth: int = 64
     accelerator_count: int = 8
     goodput_efficiency: float = 0.92
-    fabric_profile: FabricProfile = field(default_factory=FabricProfile)
     circuit_breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
 
     def __post_init__(self) -> None:
@@ -218,6 +242,8 @@ class CoherentPod:
             self.fabric_status = FabricStatus(self.fabric_status)
         if not isinstance(self.role, PodRole):
             self.role = PodRole(self.role)
+        if not isinstance(self.fabric_profile, FabricProfile):
+            raise RoutingValidationError("fabric_profile must be a FabricProfile instance")
         self.kv_prefix_hashes = set(self.kv_prefix_hashes)
         _require_non_negative_int("queue_depth", self.queue_depth)
         _require_unit_interval("rdma_congestion_ratio", self.rdma_congestion_ratio)
@@ -225,17 +251,33 @@ class CoherentPod:
         _require_positive_int("accelerator_count", self.accelerator_count)
         _require_unit_interval("goodput_efficiency", self.goodput_efficiency)
 
-    def effective_fabric_status(self) -> FabricStatus:
-        """Enforce coherent single-site fabric qualification."""
-        if not self.fabric_profile.is_single_coherent_site:
-            return FabricStatus.REFUSED
-        if self.fabric_profile.oversubscription_ratio > 4.0:
-            return FabricStatus.REFUSED
-        return self.fabric_status
+    def effective_fabric_status(
+        self,
+        workload_requirements: Mapping[str, Any] | None,
+    ) -> tuple[FabricStatus, str | None]:
+        """Enforce Contract v1 workload requirements and single-site coherence.
 
-    def useful_accelerator_capacity(self) -> float:
+        ``workload_requirements`` is mandatory with no default. Refuses ``None``
+        and ``{}`` with ``(FabricStatus.REFUSED, "empty_requirements")``.
+        """
+        qualifies, reason_code = check_workload_requirements(
+            self.fabric_profile.to_contract_fabric(),
+            workload_requirements,
+        )
+        if not qualifies:
+            return (FabricStatus.REFUSED, reason_code)
+        if self.fabric_profile.is_single_coherent_site is not True:
+            return (FabricStatus.REFUSED, "multi_site_fabric_refused")
+        if self.fabric_status == FabricStatus.REFUSED:
+            return (FabricStatus.REFUSED, "fabric_refused")
+        return (self.fabric_status, None)
+
+    def useful_accelerator_capacity(
+        self,
+        workload_requirements: Mapping[str, Any] | None,
+    ) -> float:
         """Cluster-level useful capacity (never raw accelerators on refused fabric)."""
-        status = self.effective_fabric_status()
+        status, _reason = self.effective_fabric_status(workload_requirements)
         if status == FabricStatus.REFUSED:
             return 0.0
         degraded_factor = 0.70 if status == FabricStatus.DEGRADED else 1.0
@@ -328,21 +370,30 @@ class DynamicLoadBalancer:
     def pods(self) -> Mapping[str, CoherentPod]:
         return self._pods
 
-    def fleet_capacity_summary(self) -> dict[str, Any]:
+    def fleet_capacity_summary(
+        self,
+        workload_requirements: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
         """Report cluster-level useful capacity alongside raw accelerator counts."""
         raw_total = sum(p.accelerator_count for p in self._pods.values())
-        useful_total = round(sum(p.useful_accelerator_capacity() for p in self._pods.values()), 4)
-        refused_pods = [
-            p.pod_id
-            for p in self._pods.values()
-            if p.effective_fabric_status() == FabricStatus.REFUSED
-        ]
+        useful_total = round(
+            sum(p.useful_accelerator_capacity(workload_requirements) for p in self._pods.values()),
+            4,
+        )
+        refused_reasons: dict[str, str] = {}
+        for pod_id in sorted(self._pods.keys()):
+            pod = self._pods[pod_id]
+            status, reason = pod.effective_fabric_status(workload_requirements)
+            if status == FabricStatus.REFUSED:
+                refused_reasons[pod_id] = reason or "fabric_refused"
         return {
             "assumptions_date": ASSUMPTIONS_DATE,
             "evidence_class": EVIDENCE_CLASS,
+            "contract_version": CONTRACT_VERSION,
             "raw_accelerator_count": raw_total,
             "useful_coherent_accelerator_capacity": useful_total,
-            "refused_pod_ids": sorted(refused_pods),
+            "refused_pod_ids": sorted(refused_reasons.keys()),
+            "refused_pod_reasons": refused_reasons,
         }
 
     def _role_compatibility(self, request_stage: PodRole, pod_role: PodRole) -> tuple[bool, bool]:
@@ -355,22 +406,25 @@ class DynamicLoadBalancer:
             return True, False
         return False, False
 
-    def route(self, request: InferenceRequest) -> RoutingDecision:
-        """Select the highest-scoring eligible coherent pod for ``request``."""
+    def route(
+        self,
+        request: InferenceRequest,
+        workload_requirements: Mapping[str, Any] | None,
+    ) -> RoutingDecision:
+        """Select the highest-scoring eligible coherent pod for ``request``.
+
+        ``workload_requirements`` is mandatory with no default and is evaluated
+        through ``CoherentPod.effective_fabric_status`` -> ``check_workload_requirements``.
+        """
         rejected: dict[str, str] = {}
         candidates: list[tuple[float, str, CoherentPod, bool, bool, FabricStatus]] = []
 
         for pod_id in sorted(self._pods.keys()):
             pod = self._pods[pod_id]
-            eff_status = pod.effective_fabric_status()
+            eff_status, fabric_reason = pod.effective_fabric_status(workload_requirements)
 
             if eff_status == FabricStatus.REFUSED:
-                reason = (
-                    "multi_site_fabric_refused"
-                    if not pod.fabric_profile.is_single_coherent_site
-                    else "fabric_refused"
-                )
-                rejected[pod_id] = reason
+                rejected[pod_id] = fabric_reason or "fabric_refused"
                 continue
 
             if eff_status == FabricStatus.DEGRADED and not request.allow_degraded_fabric:
@@ -409,8 +463,10 @@ class DynamicLoadBalancer:
             candidates.append((score, pod_id, pod, kv_hit, exact_match, eff_status))
 
         if not candidates:
+            distinct_reasons = ", ".join(sorted(set(rejected.values())))
             raise NoEligiblePodError(
-                f"No eligible coherent pod for request {request.request_id}",
+                f"No eligible coherent pod for request {request.request_id} "
+                f"(reasons: {distinct_reasons})",
                 rejected_pods=rejected,
             )
 
@@ -465,13 +521,29 @@ def _percentile(values: Sequence[float], pct: float) -> float:
     return round(ordered[lo] + (ordered[hi] - ordered[lo]) * frac, 3)
 
 
+def _make_simulation_fabric(*, is_single_coherent_site: bool) -> FabricProfile:
+    """ASSUMPTION (SIMULATED, 2026-12-12): explicit NDR-400G pod fabric profile."""
+    return FabricProfile(
+        scale_up_domain=8,
+        scale_out_gbps_per_accel=400.0,
+        oversubscription=1.0,
+        checkpoint_gbps_per_accel=25.0,
+        is_single_coherent_site=is_single_coherent_site,
+        scale_out_network="InfiniBand-NDR-400G",
+        assumptions_date=ASSUMPTIONS_DATE,
+    )
+
+
 def _build_simulation_fleet() -> list[CoherentPod]:
     """Create a synthetic coherent cluster fleet with healthy, degraded, and refused pods."""
+    single_site_fabric = _make_simulation_fabric(is_single_coherent_site=True)
+    multisite_fabric = _make_simulation_fabric(is_single_coherent_site=False)
     return [
         CoherentPod(
             pod_id="pod-prefill-a",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes={"sys-finance-v1", "sys-health-v1"},
             queue_depth=4,
             rdma_congestion_ratio=0.08,
@@ -483,6 +555,7 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-prefill-b",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes={"sys-logistics-v1", "sys-code-v1"},
             queue_depth=6,
             rdma_congestion_ratio=0.12,
@@ -494,6 +567,7 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-decode-a",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.DECODE,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes={"sys-finance-v1", "sys-code-v1"},
             queue_depth=5,
             rdma_congestion_ratio=0.10,
@@ -505,6 +579,7 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-decode-b",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.DECODE,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes={"sys-health-v1", "sys-logistics-v1"},
             queue_depth=7,
             rdma_congestion_ratio=0.14,
@@ -516,6 +591,7 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-unified-a",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes={"sys-general-v1"},
             queue_depth=9,
             rdma_congestion_ratio=0.18,
@@ -527,6 +603,7 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-degraded-x",
             fabric_status=FabricStatus.DEGRADED,
             role=PodRole.UNIFIED,
+            fabric_profile=single_site_fabric,
             kv_prefix_hashes=set(),
             queue_depth=22,
             rdma_congestion_ratio=0.68,
@@ -538,13 +615,13 @@ def _build_simulation_fleet() -> list[CoherentPod]:
             pod_id="pod-multisite-refused",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
+            fabric_profile=multisite_fabric,
             kv_prefix_hashes=set(),
             queue_depth=1,
             rdma_congestion_ratio=0.85,
             max_queue_depth=48,
             accelerator_count=8,
             goodput_efficiency=0.40,
-            fabric_profile=FabricProfile(is_single_coherent_site=False),
         ),
     ]
 
@@ -555,13 +632,14 @@ def _simulate_ttft_ms(
     kv_hit: bool,
     role_exact_match: bool,
     rng: random.Random,
+    workload_requirements: Mapping[str, Any] | None,
 ) -> float:
     """Synthetic TTFT latency model (ms) for benchmark comparison (SIMULATED)."""
     base_ms = 24.0 if kv_hit else (68.0 + 0.035 * request.prompt_tokens)
     role_penalty = 0.0 if role_exact_match else (18.0 if pod.role == PodRole.UNIFIED else 55.0)
     queue_ms = 2.4 * pod.queue_depth
     rdma_ms = 95.0 * pod.rdma_congestion_ratio
-    status = pod.effective_fabric_status()
+    status, _reason = pod.effective_fabric_status(workload_requirements)
     fabric_penalty = 0.0
     if status == FabricStatus.DEGRADED:
         fabric_penalty = 65.0
@@ -574,10 +652,13 @@ def _simulate_ttft_ms(
 def simulate_workload_vs_round_robin(
     num_requests: int = 200,
     seed: int = 42,
+    *,
+    workload_requirements: Mapping[str, Any] | None = SIMULATION_DISPATCH_REQUIREMENTS,
 ) -> dict[str, Any]:
     """Compare DIMAGGI Dispatch against naive round-robin on multi-turn workloads.
 
-    All results are synthetic and explicitly tagged ``SIMULATED``.
+    Passes ``workload_requirements`` raw (never substituting defaults if ``None``
+    or ``{}`` is passed). All results are synthetic and tagged ``SIMULATED``.
     """
     _require_positive_int("num_requests", num_requests)
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -629,7 +710,7 @@ def simulate_workload_vs_round_robin(
     dispatch_total_time_s = 0.0
 
     for req in requests:
-        decision = balancer.route(req)
+        decision = balancer.route(req, workload_requirements)
         pod = balancer.pods[decision.selected_pod_id]
         ttft_ms = _simulate_ttft_ms(
             pod=pod,
@@ -637,6 +718,7 @@ def simulate_workload_vs_round_robin(
             kv_hit=decision.kv_cache_hit,
             role_exact_match=decision.role_exact_match,
             rng=rng_dispatch,
+            workload_requirements=workload_requirements,
         )
         balancer.record_outcome(
             pod_id=pod.pod_id,
@@ -666,7 +748,8 @@ def simulate_workload_vs_round_robin(
         pod = rr_fleet[idx % len(rr_fleet)]
         kv_hit = req.prefix_hash in pod.kv_prefix_hashes
         role_exact = pod.role == req.stage
-        if pod.effective_fabric_status() == FabricStatus.REFUSED:
+        rr_status, _rr_reason = pod.effective_fabric_status(workload_requirements)
+        if rr_status == FabricStatus.REFUSED:
             rr_refused_routes += 1
         ttft_ms = _simulate_ttft_ms(
             pod=pod,
@@ -674,6 +757,7 @@ def simulate_workload_vs_round_robin(
             kv_hit=kv_hit,
             role_exact_match=role_exact,
             rng=rng_rr,
+            workload_requirements=workload_requirements,
         )
         pod.kv_prefix_hashes.add(req.prefix_hash)
         rr_ttfts.append(ttft_ms)
@@ -712,9 +796,13 @@ def simulate_workload_vs_round_robin(
     return {
         "evidence_class": EVIDENCE_CLASS,
         "assumptions_date": ASSUMPTIONS_DATE,
+        "contract_version": CONTRACT_VERSION,
+        "workload_requirements_assumption": dict(workload_requirements)
+        if isinstance(workload_requirements, Mapping)
+        else workload_requirements,
         "num_requests": num_requests,
         "seed": seed,
-        "fleet_capacity": balancer.fleet_capacity_summary(),
+        "fleet_capacity": balancer.fleet_capacity_summary(workload_requirements),
         "dispatch": {
             "p50_ttft_ms": d_p50,
             "p99_ttft_ms": d_p99,

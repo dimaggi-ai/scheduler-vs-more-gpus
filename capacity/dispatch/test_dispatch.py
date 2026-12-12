@@ -1,28 +1,434 @@
-"""Unit tests for DIMAGGI Dispatch (Dynamic KV-Cache & Fabric-Aware Load Balancer)."""
+"""Unit, conformance, call-site, and regression tests for DIMAGGI Dispatch.
+
+Contract v1 conformance vectors:
+- Contract version: 1
+- Conformance vector file: capacity/dispatch/conformance/workload_requirements.json
+- Copied verbatim from: fabric/conformance/workload_requirements.json
+- Upstream source commit: usable-compute#11 @ 40940f7cf05c4790204da7628069995ea40ad269
+"""
 
 from __future__ import annotations
 
+import ast
+from dataclasses import MISSING, fields
+import inspect
+import json
 import math
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_DISPATCH_DIR = Path(__file__).resolve().parent
+try:
+    from capacity.dispatch import dynamic_router  # noqa: E402
+except ImportError:  # pragma: no cover - direct script execution
+    if str(_DISPATCH_DIR) not in sys.path:
+        sys.path.insert(0, str(_DISPATCH_DIR))
+    import dynamic_router  # type: ignore[no-redef]  # noqa: E402
 
-from dynamic_router import (  # noqa: E402
-    CircuitBreaker,
-    CircuitState,
-    CoherentPod,
-    DynamicLoadBalancer,
-    EVIDENCE_CLASS,
-    FabricProfile,
-    FabricStatus,
-    InferenceRequest,
-    NoEligiblePodError,
-    PodRole,
-    RoutingValidationError,
-    simulate_workload_vs_round_robin,
-)
+ASSUMPTIONS_DATE = dynamic_router.ASSUMPTIONS_DATE
+CONTRACT_VERSION = dynamic_router.CONTRACT_VERSION
+CircuitBreaker = dynamic_router.CircuitBreaker
+CircuitState = dynamic_router.CircuitState
+CoherentPod = dynamic_router.CoherentPod
+DynamicLoadBalancer = dynamic_router.DynamicLoadBalancer
+EVIDENCE_CLASS = dynamic_router.EVIDENCE_CLASS
+FabricProfile = dynamic_router.FabricProfile
+FabricStatus = dynamic_router.FabricStatus
+InferenceRequest = dynamic_router.InferenceRequest
+NoEligiblePodError = dynamic_router.NoEligiblePodError
+PodRole = dynamic_router.PodRole
+RoutingValidationError = dynamic_router.RoutingValidationError
+SIMULATION_DISPATCH_REQUIREMENTS = dynamic_router.SIMULATION_DISPATCH_REQUIREMENTS
+check_workload_requirements = dynamic_router.check_workload_requirements
+simulate_workload_vs_round_robin = dynamic_router.simulate_workload_vs_round_robin
+
+CONFORMANCE_VECTORS_PATH = _DISPATCH_DIR / "conformance" / "workload_requirements.json"
+CONFORMANCE_SOURCE_PATH = "fabric/conformance/workload_requirements.json"
+CONFORMANCE_SOURCE_COMMIT = "40940f7cf05c4790204da7628069995ea40ad269"
+
+# ASSUMPTION (SIMULATED, 2026-12-12): explicit inference-routing requirements
+# used by unit tests; mirrors SIMULATION_DISPATCH_REQUIREMENTS with max_oversubscription=4.0.
+TEST_WORKLOAD_REQUIREMENTS = {
+    "min_scale_up_domain": 8,
+    "min_scale_out_gbps_per_accel": 100.0,
+    "min_checkpoint_gbps_per_accel": 1.0,
+    "max_oversubscription": 4.0,
+}
+
+
+def _make_qualified_fabric(
+    *,
+    scale_up_domain: int = 8,
+    scale_out_gbps_per_accel: float | int = 400.0,
+    oversubscription: float | int = 1.0,
+    checkpoint_gbps_per_accel: float | int | None = 25.0,
+    is_single_coherent_site: bool = True,
+    scale_out_network: str = "InfiniBand-NDR-400G",
+    assumptions_date: str = ASSUMPTIONS_DATE,
+) -> FabricProfile:
+    return FabricProfile(
+        scale_up_domain=scale_up_domain,
+        scale_out_gbps_per_accel=scale_out_gbps_per_accel,
+        oversubscription=oversubscription,
+        checkpoint_gbps_per_accel=checkpoint_gbps_per_accel,
+        is_single_coherent_site=is_single_coherent_site,
+        scale_out_network=scale_out_network,
+        assumptions_date=assumptions_date,
+    )
+
+
+def _decode_conformance_value(value):
+    if value == "NaN":
+        return float("nan")
+    if isinstance(value, dict):
+        return {k: _decode_conformance_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_decode_conformance_value(v) for v in value]
+    return value
+
+
+class TestContractV1Conformance(unittest.TestCase):
+    """Verify local check_workload_requirements matches all 22 Contract v1 vectors."""
+
+    def test_contract_version_and_provenance(self) -> None:
+        self.assertEqual(CONTRACT_VERSION, 1)
+        payload = json.loads(CONFORMANCE_VECTORS_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(len(payload["cases"]), 22)
+        self.assertEqual(CONFORMANCE_SOURCE_PATH, "fabric/conformance/workload_requirements.json")
+        self.assertEqual(
+            CONFORMANCE_SOURCE_COMMIT,
+            "40940f7cf05c4790204da7628069995ea40ad269",
+        )
+
+    def test_all_22_conformance_rows(self) -> None:
+        payload = json.loads(CONFORMANCE_VECTORS_PATH.read_text(encoding="utf-8"))
+        cases = payload["cases"]
+        self.assertEqual(len(cases), 22)
+
+        for row in cases:
+            case_id = row["id"]
+            fabric = _decode_conformance_value(row["fabric"])
+            requirements = _decode_conformance_value(row["requirements"])
+            expected_qualifies = row["expected"]["qualifies"]
+            expected_reason = row["expected"]["reason_code"]
+
+            with self.subTest(case_id=case_id):
+                qualifies, reason_code = check_workload_requirements(fabric, requirements)
+                self.assertIs(qualifies, expected_qualifies)
+                self.assertEqual(reason_code, expected_reason)
+
+    def test_no_defaults_on_fabric_profile_or_coherent_pod_or_gates(self) -> None:
+        """FabricProfile has zero field defaults; CoherentPod has no default_factory profile."""
+        for f in fields(FabricProfile):
+            self.assertIs(f.default, MISSING, f"FabricProfile.{f.name} must have no default")
+            self.assertIs(
+                f.default_factory,
+                MISSING,
+                f"FabricProfile.{f.name} must have no default_factory",
+            )
+
+        pod_fields = {f.name: f for f in fields(CoherentPod)}
+        self.assertIs(pod_fields["fabric_profile"].default, MISSING)
+        self.assertIs(pod_fields["fabric_profile"].default_factory, MISSING)
+
+        with self.assertRaises(TypeError):
+            FabricProfile()  # type: ignore[call-arg]
+
+        with self.assertRaises(TypeError):
+            CoherentPod(  # type: ignore[call-arg]
+                pod_id="pod-no-profile",
+                fabric_status=FabricStatus.QUALIFIED,
+                role=PodRole.UNIFIED,
+            )
+
+        eff_sig = inspect.signature(CoherentPod.effective_fabric_status)
+        self.assertIs(eff_sig.parameters["workload_requirements"].default, inspect.Parameter.empty)
+
+        cap_sig = inspect.signature(CoherentPod.useful_accelerator_capacity)
+        self.assertIs(cap_sig.parameters["workload_requirements"].default, inspect.Parameter.empty)
+
+        route_sig = inspect.signature(DynamicLoadBalancer.route)
+        self.assertIs(
+            route_sig.parameters["workload_requirements"].default,
+            inspect.Parameter.empty,
+        )
+
+        summary_sig = inspect.signature(DynamicLoadBalancer.fleet_capacity_summary)
+        self.assertIs(
+            summary_sig.parameters["workload_requirements"].default,
+            inspect.Parameter.empty,
+        )
+
+    def test_raw_values_reach_contract_gate_without_coercion(self) -> None:
+        """Raw invalid types/values and null checkpoints reach check_workload_requirements."""
+        # Null checkpoint refused for every workload, even min_checkpoint_gbps_per_accel=0.0
+        pod_null_ckpt = CoherentPod(
+            pod_id="pod-null-ckpt",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(checkpoint_gbps_per_accel=None),
+        )
+        reqs_zero_ckpt = {
+            "min_scale_up_domain": 1,
+            "min_scale_out_gbps_per_accel": 0.0,
+            "min_checkpoint_gbps_per_accel": 0.0,
+        }
+        self.assertEqual(
+            pod_null_ckpt.effective_fabric_status(reqs_zero_ckpt),
+            (FabricStatus.REFUSED, "checkpoint_null"),
+        )
+
+        # Float or boolean scale_up_domain must NOT be coerced by int()
+        for bad_domain in (True, 8.0, 10**400):
+            pod_bad = CoherentPod(
+                pod_id="pod-bad-domain",
+                fabric_status=FabricStatus.QUALIFIED,
+                role=PodRole.UNIFIED,
+                fabric_profile=_make_qualified_fabric(scale_up_domain=bad_domain),  # type: ignore[arg-type]
+            )
+            self.assertEqual(
+                pod_bad.effective_fabric_status(reqs_zero_ckpt),
+                (FabricStatus.REFUSED, "fabric_invalid"),
+            )
+
+
+class TestStep2Regressions(unittest.TestCase):
+    """Step 2 regressions: must FAIL at 3ecaf28 and PASS under Contract v1."""
+
+    def test_step2_regression_1_scale_out_refusal(self) -> None:
+        """Fabric (oversub=8.0, scale_out=25, checkpoint=1.0, domain=8) with (1, 100, 0.0) -> scale_out."""
+        pod = CoherentPod(
+            pod_id="pod-slow-scaleout",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=FabricProfile(
+                scale_up_domain=8,
+                scale_out_gbps_per_accel=25,
+                oversubscription=8.0,
+                checkpoint_gbps_per_accel=1.0,
+                is_single_coherent_site=True,
+                scale_out_network="Oversubscribed-Ethernet-25G",
+                assumptions_date=ASSUMPTIONS_DATE,
+            ),
+        )
+        reqs = {
+            "min_scale_up_domain": 1,
+            "min_scale_out_gbps_per_accel": 100,
+            "min_checkpoint_gbps_per_accel": 0.0,
+        }
+        status, reason = pod.effective_fabric_status(reqs)
+        self.assertEqual(status, FabricStatus.REFUSED)
+        self.assertEqual(reason, "scale_out")
+        self.assertEqual(pod.useful_accelerator_capacity(reqs), 0.0)
+
+        lb = DynamicLoadBalancer([pod])
+        with self.assertRaises(NoEligiblePodError) as ctx:
+            lb.route(InferenceRequest(request_id="req-r1", prefix_hash="p"), reqs)
+        self.assertEqual(ctx.exception.rejected_pods["pod-slow-scaleout"], "scale_out")
+
+    def test_step2_regression_2_oversubscription_limit_refusal(self) -> None:
+        """Dispatch with (1, 0.0, 0.0, max_oversubscription=4.0) on same fabric -> oversubscription_limit."""
+        pod = CoherentPod(
+            pod_id="pod-oversub-8x",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=FabricProfile(
+                scale_up_domain=8,
+                scale_out_gbps_per_accel=25,
+                oversubscription=8.0,
+                checkpoint_gbps_per_accel=1.0,
+                is_single_coherent_site=True,
+                scale_out_network="Oversubscribed-Ethernet-25G",
+                assumptions_date=ASSUMPTIONS_DATE,
+            ),
+        )
+        reqs = {
+            "min_scale_up_domain": 1,
+            "min_scale_out_gbps_per_accel": 0.0,
+            "min_checkpoint_gbps_per_accel": 0.0,
+            "max_oversubscription": 4.0,
+        }
+        status, reason = pod.effective_fabric_status(reqs)
+        self.assertEqual(status, FabricStatus.REFUSED)
+        self.assertEqual(reason, "oversubscription_limit")
+
+        lb = DynamicLoadBalancer([pod])
+        with self.assertRaises(NoEligiblePodError) as ctx:
+            lb.route(InferenceRequest(request_id="req-r2", prefix_hash="p"), reqs)
+        self.assertEqual(ctx.exception.rejected_pods["pod-oversub-8x"], "oversubscription_limit")
+
+    def test_step2_regression_3_empty_and_none_requirements_refused(self) -> None:
+        """Passing None or {} for requirements is refused with empty_requirements."""
+        pod = CoherentPod(
+            pod_id="pod-healthy",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
+        )
+        lb = DynamicLoadBalancer([pod])
+        req = InferenceRequest(request_id="req-empty", prefix_hash="p")
+
+        for empty_reqs in (None, {}):
+            with self.subTest(requirements=empty_reqs):
+                status, reason = pod.effective_fabric_status(empty_reqs)
+                self.assertEqual(status, FabricStatus.REFUSED)
+                self.assertEqual(reason, "empty_requirements")
+                self.assertEqual(pod.useful_accelerator_capacity(empty_reqs), 0.0)
+
+                summary = lb.fleet_capacity_summary(empty_reqs)
+                self.assertEqual(summary["useful_coherent_accelerator_capacity"], 0.0)
+                self.assertEqual(summary["refused_pod_reasons"]["pod-healthy"], "empty_requirements")
+
+                with self.assertRaises(NoEligiblePodError) as ctx:
+                    lb.route(req, empty_reqs)
+                self.assertEqual(ctx.exception.rejected_pods["pod-healthy"], "empty_requirements")
+
+                with self.assertRaises(NoEligiblePodError) as sim_ctx:
+                    simulate_workload_vs_round_robin(
+                        num_requests=2,
+                        seed=42,
+                        workload_requirements=empty_reqs,
+                    )
+                self.assertTrue(
+                    all(r == "empty_requirements" for r in sim_ctx.exception.rejected_pods.values())
+                )
+
+
+class TestFabricQualificationCallSites(unittest.TestCase):
+    """Every fabric-qualification function/method in capacity/dispatch must call check_workload_requirements."""
+
+    # Complete audited inventory of every function/method in capacity/dispatch returning
+    # or gating on a fabric-qualification result.
+    AUDITED_QUALIFICATION_CALL_SITES = frozenset(
+        {
+            "CoherentPod.effective_fabric_status",
+            "CoherentPod.useful_accelerator_capacity",
+            "DynamicLoadBalancer.fleet_capacity_summary",
+            "DynamicLoadBalancer.route",
+            "_simulate_ttft_ms",
+            "simulate_workload_vs_round_robin",
+        }
+    )
+
+    def test_every_call_site_invokes_check_workload_requirements(self) -> None:
+        pod = CoherentPod(
+            pod_id="pod-spy",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
+        )
+        lb = DynamicLoadBalancer([pod])
+        req = InferenceRequest(request_id="req-spy", prefix_hash="p", stage=PodRole.UNIFIED)
+
+        call_site_invocations = {
+            "CoherentPod.effective_fabric_status": lambda: pod.effective_fabric_status(
+                TEST_WORKLOAD_REQUIREMENTS
+            ),
+            "CoherentPod.useful_accelerator_capacity": lambda: pod.useful_accelerator_capacity(
+                TEST_WORKLOAD_REQUIREMENTS
+            ),
+            "DynamicLoadBalancer.fleet_capacity_summary": lambda: lb.fleet_capacity_summary(
+                TEST_WORKLOAD_REQUIREMENTS
+            ),
+            "DynamicLoadBalancer.route": lambda: lb.route(req, TEST_WORKLOAD_REQUIREMENTS),
+            "_simulate_ttft_ms": lambda: dynamic_router._simulate_ttft_ms(
+                pod=pod,
+                request=req,
+                kv_hit=False,
+                role_exact_match=True,
+                rng=dynamic_router.random.Random(1),
+                workload_requirements=TEST_WORKLOAD_REQUIREMENTS,
+            ),
+            "simulate_workload_vs_round_robin": lambda: simulate_workload_vs_round_robin(
+                num_requests=4,
+                seed=7,
+                workload_requirements=SIMULATION_DISPATCH_REQUIREMENTS,
+            ),
+        }
+
+        self.assertEqual(set(call_site_invocations.keys()), self.AUDITED_QUALIFICATION_CALL_SITES)
+
+        for name, fn in call_site_invocations.items():
+            with self.subTest(call_site=name):
+                with mock.patch.object(
+                    dynamic_router,
+                    "check_workload_requirements",
+                    wraps=check_workload_requirements,
+                ) as spy:
+                    fn()
+                    self.assertGreaterEqual(
+                        spy.call_count,
+                        1,
+                        f"{name} did not call check_workload_requirements",
+                    )
+
+    def test_no_unaudited_fabric_qualification_functions_in_package(self) -> None:
+        """AST scan: no other function/method in capacity/dispatch performs fabric qualification."""
+        discovered_fabric_funcs: set[str] = set()
+        direct_gate_callers: set[str] = set()
+
+        for py_path in sorted(_DISPATCH_DIR.glob("*.py")):
+            if py_path.name.startswith("test_") or py_path.name in {
+                "__init__.py",
+                "fabric_contract.py",
+            }:
+                continue
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+
+            class _Visitor(ast.NodeVisitor):
+                def __init__(self) -> None:
+                    self.class_stack: list[str] = []
+
+                def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                    self.class_stack.append(node.name)
+                    self.generic_visit(node)
+                    self.class_stack.pop()
+
+                def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                    qualname = (
+                        f"{self.class_stack[-1]}.{node.name}" if self.class_stack else node.name
+                    )
+                    if node.name in {"__init__", "__post_init__", "to_contract_fabric"}:
+                        return
+                    if node.name in {"_make_simulation_fabric", "_build_simulation_fleet"}:
+                        return
+                    refs_fabric = False
+                    calls_contract = False
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Name) and sub.id in {
+                            "FabricStatus",
+                            "check_workload_requirements",
+                        }:
+                            refs_fabric = True
+                        if isinstance(sub, ast.Attribute) and sub.attr in {
+                            "effective_fabric_status",
+                            "fabric_profile",
+                            "fabric_status",
+                        }:
+                            refs_fabric = True
+                        if (
+                            isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Name)
+                            and sub.func.id == "check_workload_requirements"
+                        ):
+                            calls_contract = True
+                    if refs_fabric:
+                        discovered_fabric_funcs.add(qualname)
+                    if calls_contract:
+                        direct_gate_callers.add(qualname)
+
+            _Visitor().visit(tree)
+
+        self.assertIn("CoherentPod.effective_fabric_status", direct_gate_callers)
+        self.assertEqual(
+            discovered_fabric_funcs,
+            self.AUDITED_QUALIFICATION_CALL_SITES,
+            f"Unaudited fabric-qualification functions detected: "
+            f"{discovered_fabric_funcs ^ self.AUDITED_QUALIFICATION_CALL_SITES}",
+        )
 
 
 class TestDimaggiDispatch(unittest.TestCase):
@@ -34,6 +440,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-prefill-cold",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes={"other-prefix"},
             queue_depth=2,
             rdma_congestion_ratio=0.05,
@@ -42,6 +449,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-prefill-warm",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes={"tenant-finance-prompt-v2"},
             queue_depth=6,
             rdma_congestion_ratio=0.10,
@@ -52,7 +460,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             prefix_hash="tenant-finance-prompt-v2",
             stage=PodRole.PREFILL,
         )
-        decision = lb.route(req)
+        decision = lb.route(req, TEST_WORKLOAD_REQUIREMENTS)
         self.assertEqual(decision.selected_pod_id, "pod-prefill-warm")
         self.assertTrue(decision.kv_cache_hit)
         self.assertTrue(decision.role_exact_match)
@@ -64,6 +472,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-p1",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=_make_qualified_fabric(),
             queue_depth=4,
             rdma_congestion_ratio=0.10,
         )
@@ -71,6 +480,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-d1",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.DECODE,
+            fabric_profile=_make_qualified_fabric(),
             queue_depth=4,
             rdma_congestion_ratio=0.10,
         )
@@ -78,13 +488,15 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-u1",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
             queue_depth=4,
             rdma_congestion_ratio=0.10,
         )
         lb = DynamicLoadBalancer([prefill_pod, decode_pod, unified_pod])
 
         prefill_dec = lb.route(
-            InferenceRequest(request_id="r-p", prefix_hash="p", stage=PodRole.PREFILL)
+            InferenceRequest(request_id="r-p", prefix_hash="p", stage=PodRole.PREFILL),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(prefill_dec.selected_pod_id, "pod-p1")
         self.assertTrue(prefill_dec.role_exact_match)
@@ -92,7 +504,8 @@ class TestDimaggiDispatch(unittest.TestCase):
         self.assertIn("role_mismatch", prefill_dec.rejected_pods["pod-d1"])
 
         decode_dec = lb.route(
-            InferenceRequest(request_id="r-d", prefix_hash="d", stage=PodRole.DECODE)
+            InferenceRequest(request_id="r-d", prefix_hash="d", stage=PodRole.DECODE),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(decode_dec.selected_pod_id, "pod-d1")
         self.assertTrue(decode_dec.role_exact_match)
@@ -105,26 +518,28 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-refused",
             fabric_status=FabricStatus.REFUSED,
             role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes={"hot-prefix"},
         )
         multisite_pod = CoherentPod(
             pod_id="pod-multisite",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(is_single_coherent_site=False),
             kv_prefix_hashes={"hot-prefix"},
-            fabric_profile=FabricProfile(is_single_coherent_site=False),
         )
         degraded_pod = CoherentPod(
             pod_id="pod-degraded",
             fabric_status=FabricStatus.DEGRADED,
             role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes={"hot-prefix"},
         )
         lb = DynamicLoadBalancer([refused_pod, multisite_pod, degraded_pod])
 
         # Multi-site capacity must count as 0 useful coherent accelerators.
-        self.assertEqual(multisite_pod.useful_accelerator_capacity(), 0.0)
-        self.assertEqual(refused_pod.useful_accelerator_capacity(), 0.0)
+        self.assertEqual(multisite_pod.useful_accelerator_capacity(TEST_WORKLOAD_REQUIREMENTS), 0.0)
+        self.assertEqual(refused_pod.useful_accelerator_capacity(TEST_WORKLOAD_REQUIREMENTS), 0.0)
 
         # Default request refuses all three.
         with self.assertRaises(NoEligiblePodError) as ctx:
@@ -134,7 +549,8 @@ class TestDimaggiDispatch(unittest.TestCase):
                     prefix_hash="hot-prefix",
                     stage=PodRole.UNIFIED,
                     allow_degraded_fabric=False,
-                )
+                ),
+                TEST_WORKLOAD_REQUIREMENTS,
             )
         self.assertEqual(ctx.exception.rejected_pods["pod-refused"], "fabric_refused")
         self.assertEqual(ctx.exception.rejected_pods["pod-multisite"], "multi_site_fabric_refused")
@@ -147,7 +563,8 @@ class TestDimaggiDispatch(unittest.TestCase):
                 prefix_hash="hot-prefix",
                 stage=PodRole.UNIFIED,
                 allow_degraded_fabric=True,
-            )
+            ),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(dec.selected_pod_id, "pod-degraded")
         self.assertEqual(dec.fabric_status, FabricStatus.DEGRADED)
@@ -161,6 +578,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-primary",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes={"shared-prefix"},
             circuit_breaker=cb,
         )
@@ -168,6 +586,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-backup",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.PREFILL,
+            fabric_profile=_make_qualified_fabric(),
             kv_prefix_hashes=set(),
         )
         lb = DynamicLoadBalancer([primary, backup])
@@ -190,7 +609,8 @@ class TestDimaggiDispatch(unittest.TestCase):
                 prefix_hash="shared-prefix",
                 stage=PodRole.PREFILL,
                 timestamp_s=15.0,
-            )
+            ),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(dec_open.selected_pod_id, "pod-backup")
         self.assertEqual(dec_open.rejected_pods["pod-primary"], "circuit_breaker_open")
@@ -203,7 +623,8 @@ class TestDimaggiDispatch(unittest.TestCase):
                 prefix_hash="shared-prefix",
                 stage=PodRole.PREFILL,
                 timestamp_s=31.0,
-            )
+            ),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(dec_half.selected_pod_id, "pod-primary")
 
@@ -221,6 +642,7 @@ class TestDimaggiDispatch(unittest.TestCase):
                     pod_id="pod-bad-rdma",
                     fabric_status=FabricStatus.QUALIFIED,
                     role=PodRole.UNIFIED,
+                    fabric_profile=_make_qualified_fabric(),
                     rdma_congestion_ratio=bad_val,
                 )
             with self.assertRaises(RoutingValidationError):
@@ -229,14 +651,23 @@ class TestDimaggiDispatch(unittest.TestCase):
                     prefix_hash="x",
                     slo_ttft_ms=bad_val,
                 )
-            with self.assertRaises(RoutingValidationError):
-                FabricProfile(bandwidth_gbps_per_accel=bad_val)
+            bad_fabric_pod = CoherentPod(
+                pod_id="pod-bad-fabric",
+                fabric_status=FabricStatus.QUALIFIED,
+                role=PodRole.UNIFIED,
+                fabric_profile=_make_qualified_fabric(scale_out_gbps_per_accel=bad_val),
+            )
+            self.assertEqual(
+                bad_fabric_pod.effective_fabric_status(TEST_WORKLOAD_REQUIREMENTS),
+                (FabricStatus.REFUSED, "fabric_invalid"),
+            )
 
         with self.assertRaises(RoutingValidationError):
             CoherentPod(
                 pod_id="pod-neg-q",
                 fabric_status=FabricStatus.QUALIFIED,
                 role=PodRole.UNIFIED,
+                fabric_profile=_make_qualified_fabric(),
                 queue_depth=-1,
             )
 
@@ -244,6 +675,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-ok",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
         )
         lb = DynamicLoadBalancer([pod])
         with self.assertRaises(RoutingValidationError):
@@ -255,6 +687,7 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-congested",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.DECODE,
+            fabric_profile=_make_qualified_fabric(),
             queue_depth=28,
             rdma_congestion_ratio=0.75,
         )
@@ -262,23 +695,34 @@ class TestDimaggiDispatch(unittest.TestCase):
             pod_id="pod-clean",
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.DECODE,
+            fabric_profile=_make_qualified_fabric(),
             queue_depth=3,
             rdma_congestion_ratio=0.05,
         )
         lb = DynamicLoadBalancer([congested, clean])
         dec = lb.route(
-            InferenceRequest(request_id="req-clean", prefix_hash="cold", stage=PodRole.DECODE)
+            InferenceRequest(request_id="req-clean", prefix_hash="cold", stage=PodRole.DECODE),
+            TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(dec.selected_pod_id, "pod-clean")
 
     def test_deterministic_benchmark_beats_naive_round_robin(self) -> None:
         """DIMAGGI Dispatch deterministically beats naive round-robin on KV hit rate and p99 TTFT."""
-        run1 = simulate_workload_vs_round_robin(num_requests=200, seed=42)
-        run2 = simulate_workload_vs_round_robin(num_requests=200, seed=42)
+        run1 = simulate_workload_vs_round_robin(
+            num_requests=200,
+            seed=42,
+            workload_requirements=SIMULATION_DISPATCH_REQUIREMENTS,
+        )
+        run2 = simulate_workload_vs_round_robin(
+            num_requests=200,
+            seed=42,
+            workload_requirements=SIMULATION_DISPATCH_REQUIREMENTS,
+        )
 
         # Deterministic reproducibility
         self.assertEqual(run1, run2)
         self.assertEqual(run1["evidence_class"], "SIMULATED")
+        self.assertEqual(run1["contract_version"], 1)
 
         # DIMAGGI Dispatch strictly beats naive round-robin
         self.assertGreater(
