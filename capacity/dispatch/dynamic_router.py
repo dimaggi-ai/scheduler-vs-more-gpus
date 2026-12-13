@@ -23,6 +23,7 @@ import json
 import math
 import random
 from typing import Any, Mapping, Sequence
+import unicodedata
 
 try:
     from .fabric_contract import CONTRACT_VERSION, check_workload_requirements
@@ -42,6 +43,14 @@ SIMULATION_DISPATCH_REQUIREMENTS: dict[str, Any] = {
     "min_checkpoint_gbps_per_accel": 1.0,
     "max_oversubscription": 4.0,
 }
+
+
+def _valid_fabric_name(value: object) -> bool:
+    """Require printable text with at least one character beyond spaces and marks."""
+    if not isinstance(value, str) or not str.isprintable(value):
+        return False
+    # Variation selectors and combining marks can be printable but need a base.
+    return any(ch != " " and not unicodedata.category(ch).startswith("M") for ch in value)
 
 
 def _assumptions_date_error(value: Any) -> str | None:
@@ -294,11 +303,9 @@ class CoherentPod:
             return (FabricStatus.REFUSED, "multi_site_fabric_refused")
         if self.fabric_status == FabricStatus.REFUSED:
             return (FabricStatus.REFUSED, "fabric_refused")
-        domain = self.fabric_profile.scale_up_domain
-        if not isinstance(domain, str) or not domain.strip():
+        if not _valid_fabric_name(self.fabric_profile.scale_up_domain):
             return (FabricStatus.REFUSED, "scale_up_domain_name_invalid")
-        network = self.fabric_profile.scale_out_network
-        if not isinstance(network, str) or not network.strip():
+        if not _valid_fabric_name(self.fabric_profile.scale_out_network):
             return (FabricStatus.REFUSED, "scale_out_network_name_invalid")
         return (self.fabric_status, None)
 

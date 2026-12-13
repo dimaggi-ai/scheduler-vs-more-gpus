@@ -9,7 +9,9 @@ Fabric- and KV-cache-aware dynamic load balancer with Prefill/Decode (P/D) disag
 
 ## Fabric names and numeric limits
 
-In `FabricProfile`, supply `scale_up_domain` and `scale_out_network` as nonblank names. Also supply `scale_up_domain_size` as a positive integer counting accelerators in one scale-up domain. For example, the simulated profile names its fabrics `NVLink5/NVSwitch` and `InfiniBand-NDR-400G` and separately sets `scale_up_domain_size=8`.
+In `FabricProfile`, supply `scale_up_domain` and `scale_out_network` as nonblank, printable Unicode names. Internal spaces and accented text are valid. A label made entirely of spaces or combining marks is invalid. Dispatch also rejects nonprintable characters anywhere in the label, including NUL, line breaks, zero-width format characters, bidirectional overrides and lone surrogates.
+
+Supply `scale_up_domain_size` as a positive integer counting accelerators in one scale-up domain. For example, the simulated profile names its fabrics `NVLink5/NVSwitch` and `InfiniBand-NDR-400G` and separately sets `scale_up_domain_size=8`.
 
 Only the size goes into the numeric Contract v1 key `scale_up_domain`. Dispatch never infers limits from either name. After checking the contract, date, site and pod status, Dispatch refuses malformed names with `scale_up_domain_name_invalid` or `scale_out_network_name_invalid`. An eligible pod can still serve the request.
 

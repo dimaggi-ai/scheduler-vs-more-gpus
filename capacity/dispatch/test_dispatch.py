@@ -224,9 +224,14 @@ class TestFabricNames(unittest.TestCase):
         request = InferenceRequest("probe", "cached")
         fallback = CoherentPod("b", FabricStatus.QUALIFIED, PodRole.UNIFIED,
                                _make_qualified_fabric(assumptions_date="2024-06-01"))
+        invalid_names = (
+            "", "   ", " \t", True, None, "\u200b", "\ufeff", "\ud800", "\udfff",
+            "domain\0x", "A\nB", "Net\u202eLink", "X\u200dY", "\rNDR", "NVLink\t",
+            "A\u2028B", "A\x7fB", "\ufe0f", " \u034f ",
+        )
         cases = [
-            ("scale_up_domain", "scale_up_domain_name_invalid", ("", " \t", 8, True, None)),
-            ("scale_out_network", "scale_out_network_name_invalid", ("", " \t", 400, True, None)),
+            ("scale_up_domain", "scale_up_domain_name_invalid", (*invalid_names, 8)),
+            ("scale_out_network", "scale_out_network_name_invalid", (*invalid_names, 400)),
             ("scale_up_domain_size", "fabric_invalid", (0, True, 8.0, "8", None)),
         ]
         for field, reason, values in cases:
@@ -260,6 +265,22 @@ class TestFabricNames(unittest.TestCase):
                     self.assertEqual(recovered.rejected_pods, {})
                     self.assertEqual(recovered.evidence_class, "SIMULATED")
                     self.assertEqual(recovered.assumptions_date, ASSUMPTIONS_DATE)
+
+    def test_printable_unicode_names_recover_without_changing_numeric_gates(self):
+        req = TEST_WORKLOAD_REQUIREMENTS
+        profile = _make_qualified_fabric(scale_up_domain="NV\u200bLink", scale_out_network="réseau 甲")
+        pod = CoherentPod("p", FabricStatus.QUALIFIED, PodRole.UNIFIED, profile)
+        router = DynamicLoadBalancer([pod])
+        request = InferenceRequest("probe", "")
+        with self.assertRaises(NoEligiblePodError) as failure:
+            router.route(request, req)
+        self.assertEqual(failure.exception.rejected_pods, {"p": "scale_up_domain_name_invalid"})
+        pod.fabric_profile = _make_qualified_fabric(
+            scale_up_domain="domaine β", scale_out_network="re\u0301seau 甲",
+        )
+        self.assertEqual(pod.fabric_profile.to_contract_fabric(), profile.to_contract_fabric())
+        self.assertEqual(router.route(request, req).selected_pod_id, "p")
+        self.assertGreater(pod.useful_accelerator_capacity(req), 0.0)
 
     def test_invalid_label_does_not_mask_existing_refusals(self):
         for changes, reason in [
