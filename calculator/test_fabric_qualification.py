@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -113,6 +114,76 @@ class ProfileValidation(unittest.TestCase):
                     qualification(155410, doc)
             doc[section][field] = 10**15
             self.assertEqual(validate_profile(doc), doc)
+
+    def test_malformed_numeric_values_are_not_formatted(self):
+        class Unprintable:
+            def __repr__(self):
+                raise RuntimeError("unexpected formatting")
+
+        for bad in ([10**5000], {"nested": 10**5000}, Unprintable()):
+            doc = load_profile(PROFILES[0])
+            doc["scale_up"]["domain_size"] = bad
+            for check in (validate_profile, lambda profile: qualification(8, profile)):
+                with self.subTest(kind=type(bad).__name__), self.assertRaisesRegex(
+                        FabricQualificationError, "scale_up.domain_size must be a number"):
+                    check(doc)
+
+    def test_unserializable_profile_extensions_fail_closed_and_recover(self):
+        doc = load_profile(PROFILES[0])
+        cyclic = []
+        cyclic.append(cyclic)
+        for section in ("scale_up", "scale_out", "storage", "provenance"):
+            for key in (1, False, ("test",), 10**5000, "", "  ", "foo\nbar", "x\x00", "\u202e"):
+                for nested in (False, True):
+                    profile = copy.deepcopy(doc)
+                    entry = {key: {"source": "test", "as_of": "2020-01-01"}}
+                    if nested:
+                        profile[section]["extra"] = [{"metadata": entry}]
+                    else:
+                        profile[section].update(entry)
+                    for check in (validate_profile, lambda p: qualification(8, p)):
+                        with self.subTest(section=section, nested=nested, key_type=type(key).__name__):
+                            with self.assertRaises(FabricQualificationError):
+                                check(profile)
+            for bad in (float("nan"), float("inf"), b"bytes", object(), cyclic, "\ud800"):
+                profile = copy.deepcopy(doc)
+                profile[section]["extra"] = [{"metadata": bad}]
+                with self.subTest(section=section, value_type=type(bad).__name__):
+                    with self.assertRaises(FabricQualificationError):
+                        qualification(8, profile)
+            profile[section]["extra"] = [{"model / rev.": "GPU 𐐀", "note": None, "flags": [True, 2]}]
+            self.assertEqual(validate_profile(profile), profile)
+            result = qualification(8, profile)
+            self.assertEqual(json.loads(json.dumps(result, allow_nan=False)), result)
+
+    def test_deeply_nested_profile_json_refuses_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profile.json"
+            path.write_text("[" * 5000 + "0" + "]" * 5000)
+            # Some decoders finish parsing this depth. The profile is
+            # invalid either way, and neither path should leak a parser error.
+            with self.assertRaises(FabricQualificationError):
+                load_profile(path)
+            path.write_bytes(PROFILES[0].read_bytes())
+            with patch("fabric.json.load", side_effect=RecursionError):
+                with self.assertRaisesRegex(FabricQualificationError, "not valid JSON"):
+                    load_profile(path)
+            self.assertEqual(load_profile(path), load_profile(PROFILES[0]))
+
+    def test_blank_provenance_key_cannot_backdate_cli_declaration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = load_profile(PROFILES[0])
+            path = Path(tmp) / "profile.json"
+            args = ("--preset", "typical-composite", "--require-fabric", "--fabric", str(path), "--json")
+            doc["provenance"]["  "] = {"source": "test", "as_of": "2020-01-01"}
+            path.write_text(json.dumps(doc))
+            result = cli(*args)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("provenance", result.stderr)
+            del doc["provenance"]["  "]
+            path.write_text(json.dumps(doc))
+            self.assertEqual(cli(*args).returncode, 0)
 
     def test_storage_and_failure_domains_are_mandatory(self):
         for key in ("storage", "failure_domains"):

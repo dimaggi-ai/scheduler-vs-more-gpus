@@ -45,8 +45,9 @@ class FabricQualificationError(ValueError):
 
 
 def _number(path: str, value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise FabricQualificationError(f"{path} must be a number, got {value!r}")
+    if type(value) not in (int, float):
+        # Repr of malformed input can fail (e.g. a list with a huge int).
+        raise FabricQualificationError(f"{path} must be a number")
     if isinstance(value, int) and abs(value) > MAX_MAGNITUDE:
         raise FabricQualificationError(f"{path} magnitude must not exceed 1e15")
     if not math.isfinite(value):
@@ -75,6 +76,33 @@ def _check_date(path: str, value: Any) -> None:
     # fromisoformat also accepts compact dates and ISO week dates on newer Python.
     if day.isoformat() != value or day > _dt.datetime.now(_dt.timezone.utc).date():
         raise FabricQualificationError(error)
+
+
+def _valid_key(key: Any) -> bool:
+    return type(key) is str and key.isprintable() and bool(key.strip())
+
+
+def _checked_document(doc: Mapping[str, Any]) -> Dict[str, Any]:
+    """Include optional metadata in validation before returning or copying it."""
+    profile = dict(doc)
+    try:
+        # Reject cycles, unsupported values, non-finite numbers and lone surrogates.
+        json.dumps(profile, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise FabricQualificationError("profile must be finite UTF-8 JSON") from exc
+
+    # JSON encoding alone silently converts integer, boolean and null keys
+    # to strings and can collapse distinct fields with the same spelling.
+    pending = [profile]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if not all(_valid_key(key) for key in value):
+                raise FabricQualificationError("profile keys must be nonblank printable strings")
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+    return profile
 
 
 def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
@@ -114,21 +142,21 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
     for path, entry in prov.items():
         # Direct calls can bypass JSON object keys. Reject before formatting
         # a key, which can itself fail for oversized integers.
-        if not isinstance(path, str):
-            raise FabricQualificationError("provenance keys must be strings")
+        if not _valid_key(path):
+            raise FabricQualificationError("provenance keys must be nonblank printable strings")
         if isinstance(entry, Mapping) and "as_of" in entry:
             if not isinstance(entry.get("source"), str) or not entry["source"].strip():
                 raise FabricQualificationError(f"provenance[{path!r}].source must be non-empty")
             _check_date(path, entry["as_of"])
-    return dict(doc)
+    return _checked_document(doc)
 
 
 def load_profile(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as fh:
         try:
             doc = json.load(fh)
-        except ValueError as exc:
-            raise FabricQualificationError(f"fabric profile is not valid JSON: {exc}") from exc
+        except (ValueError, RecursionError) as exc:
+            raise FabricQualificationError("fabric profile is not valid JSON") from exc
     return validate_profile(doc)
 
 
