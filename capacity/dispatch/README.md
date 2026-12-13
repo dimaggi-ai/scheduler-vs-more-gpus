@@ -6,3 +6,9 @@ Fabric- and KV-cache-aware dynamic load balancer with Prefill/Decode (P/D) disag
 - **Explicit inputs (no defaults):** `FabricProfile` requires explicit raw `scale_up_domain`, `scale_out_gbps_per_accel`, `oversubscription`, `checkpoint_gbps_per_accel`, `is_single_coherent_site`, `scale_out_network`, and `assumptions_date`. `CoherentPod` requires an explicit `fabric_profile`. `CoherentPod.effective_fabric_status(workload_requirements)` and `DynamicLoadBalancer.route(request, workload_requirements)` require explicit `workload_requirements` (refusing `None` and `{}` with `empty_requirements`).
 - **Evidence class:** `SIMULATED` (verified offline contracts & negative controls; not measured production serving telemetry).
 - **Run tests:** `python3 -m unittest discover -s capacity/dispatch -t . -v`
+
+## Pod dates and capacity
+
+Dispatch checks each pod's `assumptions_date` before aggregating useful capacity or routing. Supply a calendar day as `YYYY-MM-DD` through today in UTC. Missing or blank dates give `assumptions_date_missing`, malformed dates give `assumptions_date_invalid` and later dates give `assumptions_date_future`. Contract v1 workload refusals take precedence.
+
+The summary keeps every pod in the raw inventory. Refused pods contribute zero useful capacity and appear in `refused_pod_ids` and `refused_pod_reasons`. The `pod_assumptions_dates` map covers admitted pods. Its oldest date is the summary's `assumptions_date`, or `null` if all pods were refused. A route carries the selected pod's own date. These dates describe simulation assumptions.

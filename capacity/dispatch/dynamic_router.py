@@ -17,6 +17,7 @@ Coherent Clusters Standard & Contract v1 (dated 2026-12-12):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import datetime as dt
 from enum import Enum
 import json
 import math
@@ -41,6 +42,23 @@ SIMULATION_DISPATCH_REQUIREMENTS: dict[str, Any] = {
     "min_checkpoint_gbps_per_accel": 1.0,
     "max_oversubscription": 4.0,
 }
+
+
+def _assumptions_date_error(value: Any) -> str | None:
+    """Validate each pod's own canonical calendar date independently of model defaults."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "assumptions_date_missing"
+    if not isinstance(value, str):
+        return "assumptions_date_invalid"
+    try:
+        day = dt.date.fromisoformat(value)
+    except ValueError:
+        return "assumptions_date_invalid"
+    if value != day.isoformat():
+        return "assumptions_date_invalid"
+    if day > dt.datetime.now(dt.timezone.utc).date():
+        return "assumptions_date_future"
+    return None
 
 
 class FabricStatus(str, Enum):
@@ -266,6 +284,9 @@ class CoherentPod:
         )
         if not qualifies:
             return (FabricStatus.REFUSED, reason_code)
+        date_error = _assumptions_date_error(self.fabric_profile.assumptions_date)
+        if date_error:
+            return (FabricStatus.REFUSED, date_error)
         if self.fabric_profile.is_single_coherent_site is not True:
             return (FabricStatus.REFUSED, "multi_site_fabric_refused")
         if self.fabric_status == FabricStatus.REFUSED:
@@ -325,8 +346,8 @@ class RoutingDecision:
     role_exact_match: bool
     fabric_status: FabricStatus
     rejected_pods: dict[str, str]
+    assumptions_date: str
     evidence_class: str = EVIDENCE_CLASS
-    assumptions_date: str = ASSUMPTIONS_DATE
 
 
 @dataclass(frozen=True)
@@ -376,22 +397,24 @@ class DynamicLoadBalancer:
     ) -> dict[str, Any]:
         """Report cluster-level useful capacity alongside raw accelerator counts."""
         raw_total = sum(p.accelerator_count for p in self._pods.values())
-        useful_total = round(
-            sum(p.useful_accelerator_capacity(workload_requirements) for p in self._pods.values()),
-            4,
-        )
+        useful_total = 0.0
+        admitted_dates: dict[str, str] = {}
         refused_reasons: dict[str, str] = {}
-        for pod_id in sorted(self._pods.keys()):
+        for pod_id in sorted(self._pods):
             pod = self._pods[pod_id]
             status, reason = pod.effective_fabric_status(workload_requirements)
             if status == FabricStatus.REFUSED:
                 refused_reasons[pod_id] = reason or "fabric_refused"
+                continue
+            admitted_dates[pod_id] = pod.fabric_profile.assumptions_date
+            useful_total += pod.useful_accelerator_capacity(workload_requirements)
         return {
-            "assumptions_date": ASSUMPTIONS_DATE,
+            "assumptions_date": min(admitted_dates.values(), default=None),
+            "pod_assumptions_dates": admitted_dates,
             "evidence_class": EVIDENCE_CLASS,
             "contract_version": CONTRACT_VERSION,
             "raw_accelerator_count": raw_total,
-            "useful_coherent_accelerator_capacity": useful_total,
+            "useful_coherent_accelerator_capacity": round(useful_total, 4),
             "refused_pod_ids": sorted(refused_reasons.keys()),
             "refused_pod_reasons": refused_reasons,
         }
@@ -472,7 +495,7 @@ class DynamicLoadBalancer:
 
         # Deterministic selection: highest score first, then lowest pod_id.
         candidates.sort(key=lambda item: (-item[0], item[1]))
-        best_score, best_id, _best_pod, kv_hit, exact_match, eff_status = candidates[0]
+        best_score, best_id, best_pod, kv_hit, exact_match, eff_status = candidates[0]
 
         return RoutingDecision(
             request_id=request.request_id,
@@ -482,6 +505,7 @@ class DynamicLoadBalancer:
             role_exact_match=exact_match,
             fabric_status=eff_status,
             rejected_pods=rejected,
+            assumptions_date=best_pod.fabric_profile.assumptions_date,
         )
 
     def record_outcome(

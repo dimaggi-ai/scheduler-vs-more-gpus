@@ -10,6 +10,7 @@ Contract v1 conformance vectors:
 from __future__ import annotations
 
 import ast
+import datetime as dt
 from dataclasses import MISSING, fields
 import inspect
 import json
@@ -295,6 +296,65 @@ class TestStep2Regressions(unittest.TestCase):
                 self.assertTrue(
                     all(r == "empty_requirements" for r in sim_ctx.exception.rejected_pods.values())
                 )
+
+
+class TestPodAssumptionsDate(unittest.TestCase):
+    @staticmethod
+    def pod(name, date):
+        return CoherentPod(
+            pod_id=name, role=PodRole.UNIFIED, fabric_status=FabricStatus.QUALIFIED,
+            fabric_profile=_make_qualified_fabric(assumptions_date=date),
+            accelerator_count=8, goodput_efficiency=0.93, rdma_congestion_ratio=0.08,
+        )
+
+    def test_invalid_dates_are_refused_before_capacity_or_routing_then_recover(self):
+        today = dt.datetime.now(dt.timezone.utc).date()
+        cases = [
+            ("assumptions_date_missing", (None, "", "  ")),
+            ("assumptions_date_invalid", (True, 20261207, "20261207", "2024-W01", "2026-02-29",
+                                          " 2024-02-29", "2024-02-29T00:00:00Z")),
+            ("assumptions_date_future", ("2099-01-01", (today + dt.timedelta(days=1)).isoformat())),
+        ]
+        request = InferenceRequest("date-probe", "")
+        req = TEST_WORKLOAD_REQUIREMENTS
+        for reason, dates in cases:
+            for value in dates:
+                with self.subTest(value=value):
+                    pod = self.pod("p", value)
+                    router = DynamicLoadBalancer([pod])
+                    self.assertEqual(pod.effective_fabric_status(req), (FabricStatus.REFUSED, reason))
+                    self.assertEqual(pod.useful_accelerator_capacity(req), 0.0)
+                    summary = router.fleet_capacity_summary(req)
+                    self.assertEqual(summary["raw_accelerator_count"], 8)
+                    self.assertEqual(summary["useful_coherent_accelerator_capacity"], 0.0)
+                    self.assertEqual(summary["refused_pod_ids"], ["p"])
+                    self.assertEqual(summary["refused_pod_reasons"], {"p": reason})
+                    self.assertIsNone(summary["assumptions_date"])
+                    self.assertEqual(summary["pod_assumptions_dates"], {})
+                    with self.assertRaises(NoEligiblePodError) as failure:
+                        router.route(request, req)
+                    self.assertEqual(failure.exception.rejected_pods, {"p": reason})
+                    pod.fabric_profile = _make_qualified_fabric(assumptions_date=today.isoformat())
+                    self.assertEqual(router.route(request, req).assumptions_date, today.isoformat())
+                    self.assertEqual(router.fleet_capacity_summary(req)["useful_coherent_accelerator_capacity"], 7.1424)
+
+    def test_fleet_and_route_report_dates_of_actual_contributors(self):
+        invalid = self.pod("a-invalid", "2099-01-01")
+        eligible = self.pod("b-eligible", "2024-06-30")
+        older = self.pod("c-older", "2024-02-29")
+        router = DynamicLoadBalancer([older, invalid, eligible])
+        req = TEST_WORKLOAD_REQUIREMENTS
+        summary = router.fleet_capacity_summary(req)
+        self.assertEqual(summary["raw_accelerator_count"], 24)
+        self.assertEqual(summary["useful_coherent_accelerator_capacity"], 2 * eligible.useful_accelerator_capacity(req))
+        self.assertEqual(summary["refused_pod_ids"], ["a-invalid"])
+        self.assertEqual(summary["pod_assumptions_dates"], {"b-eligible": "2024-06-30", "c-older": "2024-02-29"})
+        self.assertEqual(summary["assumptions_date"], "2024-02-29")
+        decision = router.route(InferenceRequest("date-probe", ""), req)
+        self.assertEqual(decision.selected_pod_id, "b-eligible")
+        self.assertEqual(decision.assumptions_date, "2024-06-30")
+        self.assertEqual(decision.rejected_pods, {"a-invalid": "assumptions_date_future"})
+        self.assertEqual(invalid.effective_fabric_status({}), (FabricStatus.REFUSED, "empty_requirements"))
 
 
 class TestFabricQualificationCallSites(unittest.TestCase):
