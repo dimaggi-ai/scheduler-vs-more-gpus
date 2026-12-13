@@ -1,6 +1,5 @@
 """Offline reproduction. No network, credentials or capacity admissions."""
 import argparse
-import csv
 import hashlib
 import json
 import math
@@ -22,8 +21,19 @@ def analyze(data):
         sample = record[label]
         sizes = sample["size_probability"]
         n = sample["attempts"]
-        counts = {int(k): round(n * v) for k, v in sizes.items()}
-        if n <= 0 or sum(counts.values()) != n or min(counts.values()) < 0:
+        if type(n) is not int or not 0 < n <= 2**53:
+            raise ValueError("attempts must be a positive, exactly representable count")
+        counts = {}
+        for key, probability in sizes.items():
+            if type(probability) not in (int, float) or not 0 <= probability <= 1:
+                raise ValueError("invalid attempt probability")
+            exact = n * probability
+            count = round(exact)
+            # Allow the nearest floating-point neighbor of an integer count.
+            if abs(exact - count) > math.ulp(exact):
+                raise ValueError("probability does not represent an integral attempt count")
+            counts[int(key)] = count
+        if sum(counts.values()) != n:
             raise ValueError("invalid attempt distribution")
         for width in (4, 8, 16, 32):
             count = sum(v for k, v in counts.items() if k > width)
