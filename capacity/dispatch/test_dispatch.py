@@ -61,7 +61,8 @@ TEST_WORKLOAD_REQUIREMENTS = {
 
 def _make_qualified_fabric(
     *,
-    scale_up_domain: int = 8,
+    scale_up_domain: str = "NVLink5/NVSwitch",
+    scale_up_domain_size: int = 8,
     scale_out_gbps_per_accel: float | int = 400.0,
     oversubscription: float | int = 1.0,
     checkpoint_gbps_per_accel: float | int | None = 25.0,
@@ -71,6 +72,7 @@ def _make_qualified_fabric(
 ) -> FabricProfile:
     return FabricProfile(
         scale_up_domain=scale_up_domain,
+        scale_up_domain_size=scale_up_domain_size,
         scale_out_gbps_per_accel=scale_out_gbps_per_accel,
         oversubscription=oversubscription,
         checkpoint_gbps_per_accel=checkpoint_gbps_per_accel,
@@ -182,18 +184,94 @@ class TestContractV1Conformance(unittest.TestCase):
             (FabricStatus.REFUSED, "checkpoint_null"),
         )
 
-        # Float or boolean scale_up_domain must NOT be coerced by int()
-        for bad_domain in (True, 8.0, 10**400):
+        # The explicit size reaches the numeric contract gate without coercion.
+        for bad_domain in (True, False, 8.0, 10**400, 0, -1, "8", None):
             pod_bad = CoherentPod(
                 pod_id="pod-bad-domain",
                 fabric_status=FabricStatus.QUALIFIED,
                 role=PodRole.UNIFIED,
-                fabric_profile=_make_qualified_fabric(scale_up_domain=bad_domain),  # type: ignore[arg-type]
+                fabric_profile=_make_qualified_fabric(scale_up_domain_size=bad_domain),  # type: ignore[arg-type]
             )
             self.assertEqual(
                 pod_bad.effective_fabric_status(reqs_zero_ckpt),
                 (FabricStatus.REFUSED, "fabric_invalid"),
             )
+
+
+class TestFabricNames(unittest.TestCase):
+    def test_names_and_size_are_required_and_only_size_enters_contract(self):
+        profile = _make_qualified_fabric(scale_up_domain="domain-64", scale_up_domain_size=7)
+        self.assertEqual(profile.scale_up_domain, "domain-64")
+        self.assertEqual(profile.to_contract_fabric(), {
+            "scale_up_domain": 7,
+            "scale_out_gbps_per_accel": 400.0,
+            "oversubscription": 1.0,
+            "checkpoint_gbps_per_accel": 25.0,
+        })
+        for field in ("scale_up_domain", "scale_up_domain_size", "scale_out_network"):
+            with self.subTest(missing=field), self.assertRaises(TypeError):
+                FabricProfile(**{k: v for k, v in vars(profile).items() if k != field})
+
+        pod = CoherentPod("p", FabricStatus.QUALIFIED, PodRole.UNIFIED, profile)
+        req = TEST_WORKLOAD_REQUIREMENTS
+        self.assertEqual(pod.effective_fabric_status(req), (FabricStatus.REFUSED, "scale_up_domain"))
+        self.assertEqual(pod.useful_accelerator_capacity(req), 0.0)
+        pod.fabric_profile = _make_qualified_fabric(scale_up_domain="domain-1", scale_up_domain_size=8)
+        self.assertEqual(pod.effective_fabric_status(req), (FabricStatus.QUALIFIED, None))
+
+    def test_invalid_names_and_sizes_exclude_capacity_fall_back_and_recover(self):
+        req = TEST_WORKLOAD_REQUIREMENTS
+        request = InferenceRequest("probe", "cached")
+        fallback = CoherentPod("b", FabricStatus.QUALIFIED, PodRole.UNIFIED,
+                               _make_qualified_fabric(assumptions_date="2024-06-01"))
+        cases = [
+            ("scale_up_domain", "scale_up_domain_name_invalid", ("", " \t", 8, True, None)),
+            ("scale_out_network", "scale_out_network_name_invalid", ("", " \t", 400, True, None)),
+            ("scale_up_domain_size", "fabric_invalid", (0, True, 8.0, "8", None)),
+        ]
+        for field, reason, values in cases:
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    primary = CoherentPod(
+                        "a", FabricStatus.QUALIFIED, PodRole.UNIFIED,
+                        _make_qualified_fabric(**{field: value}), kv_prefix_hashes={"cached"},
+                    )
+                    self.assertEqual(primary.useful_accelerator_capacity(req), 0.0)
+                    self.assertEqual(primary.effective_fabric_status({}),
+                                     (FabricStatus.REFUSED, "empty_requirements"))
+                    with self.assertRaises(NoEligiblePodError) as error:
+                        DynamicLoadBalancer([primary]).route(request, req)
+                    self.assertEqual(error.exception.rejected_pods, {"a": reason})
+
+                    router = DynamicLoadBalancer([primary, fallback])
+                    summary = router.fleet_capacity_summary(req)
+                    self.assertEqual(summary["refused_pod_reasons"], {"a": reason})
+                    self.assertEqual(summary["pod_assumptions_dates"], {"b": "2024-06-01"})
+                    self.assertEqual(summary["useful_coherent_accelerator_capacity"],
+                                     fallback.useful_accelerator_capacity(req))
+                    route = router.route(request, req)
+                    self.assertEqual(route.selected_pod_id, "b")
+                    self.assertEqual(route.rejected_pods, {"a": reason})
+                    self.assertEqual(route.assumptions_date, "2024-06-01")
+
+                    primary.fabric_profile = _make_qualified_fabric()
+                    recovered = router.route(request, req)
+                    self.assertEqual(recovered.selected_pod_id, "a")
+                    self.assertEqual(recovered.rejected_pods, {})
+                    self.assertEqual(recovered.evidence_class, "SIMULATED")
+                    self.assertEqual(recovered.assumptions_date, ASSUMPTIONS_DATE)
+
+    def test_invalid_label_does_not_mask_existing_refusals(self):
+        for changes, reason in [
+            ({"scale_up_domain_size": 1}, "scale_up_domain"),
+            ({"assumptions_date": ""}, "assumptions_date_missing"),
+            ({"is_single_coherent_site": False}, "multi_site_fabric_refused"),
+        ]:
+            with self.subTest(changes=changes):
+                profile = _make_qualified_fabric(scale_up_domain="", **changes)
+                pod = CoherentPod("p", FabricStatus.QUALIFIED, PodRole.UNIFIED, profile)
+                self.assertEqual(pod.effective_fabric_status(TEST_WORKLOAD_REQUIREMENTS),
+                                 (FabricStatus.REFUSED, reason))
 
 
 class TestStep2Regressions(unittest.TestCase):
@@ -206,7 +284,8 @@ class TestStep2Regressions(unittest.TestCase):
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
             fabric_profile=FabricProfile(
-                scale_up_domain=8,
+                scale_up_domain="NVLink5/NVSwitch",
+                scale_up_domain_size=8,
                 scale_out_gbps_per_accel=25,
                 oversubscription=8.0,
                 checkpoint_gbps_per_accel=1.0,
@@ -237,7 +316,8 @@ class TestStep2Regressions(unittest.TestCase):
             fabric_status=FabricStatus.QUALIFIED,
             role=PodRole.UNIFIED,
             fabric_profile=FabricProfile(
-                scale_up_domain=8,
+                scale_up_domain="NVLink5/NVSwitch",
+                scale_up_domain_size=8,
                 scale_out_gbps_per_accel=25,
                 oversubscription=8.0,
                 checkpoint_gbps_per_accel=1.0,

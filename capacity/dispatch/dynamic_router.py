@@ -146,7 +146,9 @@ def _require_positive_int(name: str, value: int) -> int:
 class FabricProfile:
     """Explicit dated fabric parameters for a coherent cluster pod (no defaults).
 
-    All four Contract v1 fabric gate values (``scale_up_domain``,
+    ``scale_up_domain`` and ``scale_out_network`` are names. Contract v1
+    receives ``scale_up_domain_size`` under its numeric ``scale_up_domain`` key.
+    The four gate values (``scale_up_domain_size``,
     ``scale_out_gbps_per_accel``, ``oversubscription``,
     ``checkpoint_gbps_per_accel``) are stored raw with no type coercion and
     forwarded directly to ``check_workload_requirements``.
@@ -154,7 +156,8 @@ class FabricProfile:
     never treated as one interconnected fabric and is refused automatically.
     """
 
-    scale_up_domain: int
+    scale_up_domain: str
+    scale_up_domain_size: int
     scale_out_gbps_per_accel: float | int
     oversubscription: float | int
     checkpoint_gbps_per_accel: float | int | None
@@ -165,7 +168,7 @@ class FabricProfile:
     def to_contract_fabric(self) -> dict[str, Any]:
         """Return the exact 4-key Contract v1 fabric dict with raw values."""
         return {
-            "scale_up_domain": self.scale_up_domain,
+            "scale_up_domain": self.scale_up_domain_size,
             "scale_out_gbps_per_accel": self.scale_out_gbps_per_accel,
             "oversubscription": self.oversubscription,
             "checkpoint_gbps_per_accel": self.checkpoint_gbps_per_accel,
@@ -291,6 +294,12 @@ class CoherentPod:
             return (FabricStatus.REFUSED, "multi_site_fabric_refused")
         if self.fabric_status == FabricStatus.REFUSED:
             return (FabricStatus.REFUSED, "fabric_refused")
+        domain = self.fabric_profile.scale_up_domain
+        if not isinstance(domain, str) or not domain.strip():
+            return (FabricStatus.REFUSED, "scale_up_domain_name_invalid")
+        network = self.fabric_profile.scale_out_network
+        if not isinstance(network, str) or not network.strip():
+            return (FabricStatus.REFUSED, "scale_out_network_name_invalid")
         return (self.fabric_status, None)
 
     def useful_accelerator_capacity(
@@ -548,7 +557,8 @@ def _percentile(values: Sequence[float], pct: float) -> float:
 def _make_simulation_fabric(*, is_single_coherent_site: bool) -> FabricProfile:
     """ASSUMPTION (SIMULATED, 2026-12-12): explicit NDR-400G pod fabric profile."""
     return FabricProfile(
-        scale_up_domain=8,
+        scale_up_domain="NVLink5/NVSwitch",
+        scale_up_domain_size=8,
         scale_out_gbps_per_accel=400.0,
         oversubscription=1.0,
         checkpoint_gbps_per_accel=25.0,

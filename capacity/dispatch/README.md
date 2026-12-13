@@ -3,9 +3,15 @@
 Fabric- and KV-cache-aware dynamic load balancer with Prefill/Decode (P/D) disaggregation, per-pod circuit breakers, and fail-closed Contract v1 fabric qualification (`check_workload_requirements`).
 
 - **Contract version:** `1` (`capacity/dispatch/fabric_contract.py` + 22 conformance vectors in `capacity/dispatch/conformance/workload_requirements.json`).
-- **Explicit inputs (no defaults):** `FabricProfile` requires explicit raw `scale_up_domain`, `scale_out_gbps_per_accel`, `oversubscription`, `checkpoint_gbps_per_accel`, `is_single_coherent_site`, `scale_out_network`, and `assumptions_date`. `CoherentPod` requires an explicit `fabric_profile`. `CoherentPod.effective_fabric_status(workload_requirements)` and `DynamicLoadBalancer.route(request, workload_requirements)` require explicit `workload_requirements` (refusing `None` and `{}` with `empty_requirements`).
+- **Explicit inputs (no defaults):** `FabricProfile` requires explicit `scale_up_domain`, `scale_up_domain_size`, `scale_out_gbps_per_accel`, `oversubscription`, `checkpoint_gbps_per_accel`, `is_single_coherent_site`, `scale_out_network`, and `assumptions_date`. `CoherentPod` requires an explicit `fabric_profile`. `CoherentPod.effective_fabric_status(workload_requirements)` and `DynamicLoadBalancer.route(request, workload_requirements)` require explicit `workload_requirements` (refusing `None` and `{}` with `empty_requirements`).
 - **Evidence class:** `SIMULATED` (verified offline contracts & negative controls; not measured production serving telemetry).
 - **Run tests:** `python3 -m unittest discover -s capacity/dispatch -t . -v`
+
+## Fabric names and numeric limits
+
+In `FabricProfile`, supply `scale_up_domain` and `scale_out_network` as nonblank names. Also supply `scale_up_domain_size` as a positive integer counting accelerators in one scale-up domain. For example, the simulated profile names its fabrics `NVLink5/NVSwitch` and `InfiniBand-NDR-400G` and separately sets `scale_up_domain_size=8`.
+
+Only the size goes into the numeric Contract v1 key `scale_up_domain`. Dispatch never infers limits from either name. After checking the contract, date, site and pod status, Dispatch refuses malformed names with `scale_up_domain_name_invalid` or `scale_out_network_name_invalid`. An eligible pod can still serve the request.
 
 ## Pod dates and capacity
 
