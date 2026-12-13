@@ -93,6 +93,26 @@ The emergent checks cover the direction of large-job queueing delays and the int
 
 The registry prints a **DECLINED** list: it does not constrain the failure model's predictive accuracy, establish the production magnitude of a policy gain, validate real scheduler software, or establish request latency, topology-aware placement or multi-tenant fairness. Eight negative controls deliberately break selected assumptions or comparisons and require the corresponding checks to fail. Passing proves those checks are sensitive to those faults, not that the full model is valid. The separate factorial sensitivity experiment makes tracking/elasticity interactions inspectable; its magnitudes remain synthetic scenario outcomes.
 
+### How stable is demand for jobs wider than a single domain?
+
+[S] **Question and method.** Does a calibration period predict the share of attempts wider than a candidate placement domain? We reanalyze the [pinned Philly attempt distribution](width/README.md), keeping the original 20 November 2017 split. For each threshold we sum attempts strictly above it, including retries. An attempt equal to the threshold fits the width test. The thresholds are sensitivity choices dated 13 December 2026, with no assumed mapping to a specific device.
+
+![Share of allocation attempts above each hypothetical width, with numerator and denominator](width/plot.svg)
+
+[S] **Result.** Above eight devices the share rose from 1,537 of 124,612 attempts (1.233%) to 904 of 26,820 (3.371%). Above sixteen it rose from 251 to 274 attempts even though the second sample was smaller. The [audit](width/values.json) reports all four thresholds, including the small tail beyond 32.
+
+[J] **Interpretation and threats.** A scheduler tuned to the earlier fraction could understate how often it needs a wider placement search. A wide job may span domains safely. A narrow job may still fail on congestion or checkpoint writes. Incomplete and boundary-crossing attempts were excluded. Retries are correlated, so the bars are descriptive and no independent-trial confidence interval is implied.
+
+[S] [Jeon et al., ATC 2019](https://www.usenix.org/conference/atc19/presentation/jeon) studied allocation and locality. [Li et al., OSDI 2026](https://www.usenix.org/conference/osdi26/presentation/li-suyi) examine a heterogeneous production workload. [J] We use the earlier trace to test transfer across time, without projecting its mix or throughput onto a modern cluster.
+
+**Reproduce in three commands** (repository root, Python 3.10+)
+
+```sh
+python3 paper/width/run.py
+python3 paper/width/run.py --check
+python3 -m unittest discover -s paper/width
+```
+
 ## 7. What a skeptic should attack
 
 The simulator measures conditional policy behavior. Time advances in 5-minute steps. Elastic scaling is linear, though resizing incurs an overhead step. Graceful preemption checkpoints at zero additional cost at the instant of preemption; emergency kills lose uncheckpointed work. These are optimistic abstractions. The static reservation intentionally covers diurnal peaks rather than rare surges. Inference is aggregate demand rather than per-request latency, node placement is abstracted, and the cluster is single-tenant. Mean waits omit never-started jobs. Cross-site rankings, production savings, guaranteed capacity and the economics of actual deployment remain unproven.
