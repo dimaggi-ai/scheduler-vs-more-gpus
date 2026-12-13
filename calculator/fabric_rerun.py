@@ -26,14 +26,14 @@ for name, s in PRESETS.items():
     for pid, prof in [(None, None), *profiles.items()]:
         try:
             status = qualification(s.gpus, prof)["status"]
-            usable = r.usable_gpu_hours
+            usable, stranded = r.usable_gpu_hours, r.stranded_gpu_hours
         except FabricQualificationError:
             status = "REFUSED (fleet exceeds one fabric)"
-            usable = None
+            usable = stranded = None
         rows.append({"preset": name, "gpus": s.gpus, "profile": pid or "(none)", "usable_gpu_hours": usable,
-                     "stranded_gpu_hours": r.stranded_gpu_hours, "fabric_status": status})
+                     "stranded_gpu_hours": stranded, "fabric_status": status})
 out = {"tracker": "internal tracker #143", "evidence_class": "scenario",
-       "note": "GPU-hours are fabric-independent accounting. Refused rows have no usable GPU-hours estimate.",
+       "note": "GPU-hours are fabric-independent accounting. Refused rows omit both usable and stranded GPU-hour estimates.",
        "rows": rows}
 (HERE / "fabric_rerun.json").write_text(json.dumps(out, indent=1) + "\n")
 for x in rows:

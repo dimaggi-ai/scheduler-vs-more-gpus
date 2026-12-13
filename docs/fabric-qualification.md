@@ -17,7 +17,7 @@ The input schema is `fabric-qualification/v1`. The output block uses `scheduler-
 
 Each provenance `as_of` must be a calendar date in `YYYY-MM-DD` form on or before today in UTC. The calculator checks dates again when it produces a qualification, including any additional dated entries used in `oldest_as_of`. A compact date, week date, timestamp or future date causes a refusal naming the field. Correct the date from the source and rerun the calculator.
 
-Numeric values must be finite with magnitude at most 10¹⁵. Domain and fabric sizes must be positive integers. Oversubscription must be at least 1. A slower link can still be declared, even if that link would limit throughput. The GPU-hour arithmetic is unchanged.
+Numeric values must be finite with magnitude at most 10¹⁵. GPU counts, domain sizes and fabric sizes must be positive integers. Each failure domain needs a name. Every date used to calculate `oldest_as_of` needs a source. Oversubscription must be at least 1. A slower link can still be declared, even if that link would limit throughput. The GPU-hour arithmetic is unchanged.
 
 ## Shipped fabric profiles
 
@@ -41,7 +41,7 @@ Source revision for all three profiles is `40940f7cf05c4790204da7628069995ea40ad
 
 - Every preset that fits within one fabric (1,000 to 16,000 GPUs) shows `FABRIC_DECLARED` under each profile.
 - The two Alibaba presets (155,410 GPUs, a fleet-wide trace) are **refused** under every profile. A fleet inventory is not one coherent cluster, so their usable GPU-hours must be split per fabric before they can be reported as cluster capacity.
-- The rerun writes `null` for `usable_gpu_hours` on refused rows. Accepted inputs give the same accounting values with or without a profile.
+- The rerun writes `null` for both `usable_gpu_hours` and `stranded_gpu_hours` on refused rows. Either value could be calculated from the other and the nominal hours. The separate `UNQUALIFIED` rows retain fleet-wide accounting only.
 
 ## Inference envelope
 

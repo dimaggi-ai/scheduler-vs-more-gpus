@@ -198,9 +198,36 @@ class Qualification(unittest.TestCase):
         self.assertTrue(refused)
         for row in refused:
             self.assertIsNone(row["usable_gpu_hours"])
+            self.assertIsNone(row["stranded_gpu_hours"])
         declared = [r for r in output["rows"] if r["fabric_status"] == "FABRIC_DECLARED"]
         self.assertTrue(declared)
-        self.assertTrue(all(r["usable_gpu_hours"] is not None for r in declared))
+        for row in output["rows"]:
+            if row["fabric_status"] in ("FABRIC_DECLARED", "UNQUALIFIED"):
+                result = compute(PRESETS[row["preset"]])
+                self.assertEqual(row["usable_gpu_hours"], result.usable_gpu_hours)
+                self.assertEqual(row["stranded_gpu_hours"], result.stranded_gpu_hours)
+
+    def test_direct_callers_must_supply_a_bounded_gpu_count(self):
+        for profile in (load_profile(PROFILES[0]), None):
+            for count in (float("nan"), float("-inf"), float("inf"), 0, -5, True, False,
+                          8.5, 8.0, "8", None, 10**15 + 1, 10**5000):
+                with self.subTest(type=type(count)), self.assertRaisesRegex(FabricQualificationError, "gpus"):
+                    qualification(count, profile)
+            self.assertEqual(qualification(1, profile)["accelerators"], 1)
+        self.assertEqual(qualification(10**15, None)["accelerators"], 10**15)
+
+    def test_extra_provenance_and_domains_require_meaningful_text(self):
+        for value in ("", "  ", True, 123, None, ["x"]):
+            doc = load_profile(PROFILES[0])
+            doc["failure_domains"].append(value)
+            with self.subTest(value=value), self.assertRaisesRegex(FabricQualificationError, "failure_domains"):
+                qualification(8, doc)
+            doc["failure_domains"] = ["rack"]
+            doc["provenance"]["extra"] = {"source": value, "as_of": "2020-01-01"}
+            with self.subTest(value=value), self.assertRaisesRegex(FabricQualificationError, "extra.*source"):
+                qualification(8, doc)
+            doc["provenance"]["extra"]["source"] = "synthetic fixture"
+            self.assertEqual(qualification(8, doc)["oldest_as_of"], "2020-01-01")
 
     def test_qualification_does_not_change_gpu_hours(self):
         s = PRESETS["typical-composite"]

@@ -93,8 +93,9 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
         if not isinstance(storage.get("note"), str) or not storage["note"].strip():
             raise FabricQualificationError("storage must explain a null checkpoint bandwidth in a note")
     domains = doc.get("failure_domains")
-    if not isinstance(domains, list) or not domains:
-        raise FabricQualificationError("failure_domains must be a non-empty list")
+    if (not isinstance(domains, list) or not domains
+            or any(not isinstance(item, str) or not item.strip() for item in domains)):
+        raise FabricQualificationError("failure_domains must be a non-empty list of non-blank strings")
     required = list(REQUIRED)
     if storage[CHECKPOINT] is not None:
         required.append(("storage", CHECKPOINT))
@@ -107,13 +108,13 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
         entry = prov.get(path)
         if not isinstance(entry, Mapping):
             raise FabricQualificationError(f"provenance[{path!r}] is missing")
-        if not isinstance(entry.get("source"), str) or not entry["source"].strip():
-            raise FabricQualificationError(f"provenance[{path!r}].source must be non-empty")
         if "as_of" not in entry:
             raise FabricQualificationError(f"provenance[{path!r}].as_of is missing")
     # Extra dated entries also contribute to oldest_as_of.
     for path, entry in prov.items():
         if isinstance(entry, Mapping) and "as_of" in entry:
+            if not isinstance(entry.get("source"), str) or not entry["source"].strip():
+                raise FabricQualificationError(f"provenance[{path!r}].source must be non-empty")
             _check_date(path, entry["as_of"])
     return dict(doc)
 
@@ -129,6 +130,8 @@ def load_profile(path: str | Path) -> Dict[str, Any]:
 
 def qualification(gpus: int, profile: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """Describe the declared fabric separately from the profile input schema."""
+    if type(gpus) is not int or not 1 <= gpus <= MAX_MAGNITUDE:
+        raise FabricQualificationError("gpus must be a positive integer at most 1e15")
     if profile is None:
         return {
             "schema": RESULT_SCHEMA, "status": "UNQUALIFIED", "note": ACCOUNTING_NOTE, "accelerators": gpus,

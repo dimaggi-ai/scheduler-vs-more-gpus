@@ -1,7 +1,7 @@
 {
  "tracker": "internal tracker #143",
  "evidence_class": "scenario",
- "note": "GPU-hours are fabric-independent accounting. Refused rows have no usable GPU-hours estimate.",
+ "note": "GPU-hours are fabric-independent accounting. Refused rows omit both usable and stranded GPU-hour estimates.",
  "rows": [
   {
    "preset": "harvard-aug2026",
@@ -112,7 +112,7 @@
    "gpus": 155410,
    "profile": "gb300-nvl72-800g",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 35806463.99999999,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
@@ -120,7 +120,7 @@
    "gpus": 155410,
    "profile": "hgx-h100-8gpu-400g-roce",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 35806463.99999999,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
@@ -128,7 +128,7 @@
    "gpus": 155410,
    "profile": "vera-rubin-nvl72-1600g",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 35806463.99999999,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
@@ -144,7 +144,7 @@
    "gpus": 155410,
    "profile": "gb300-nvl72-800g",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 7832663.999999994,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
@@ -152,7 +152,7 @@
    "gpus": 155410,
    "profile": "hgx-h100-8gpu-400g-roce",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 7832663.999999994,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
@@ -160,7 +160,7 @@
    "gpus": 155410,
    "profile": "vera-rubin-nvl72-1600g",
    "usable_gpu_hours": null,
-   "stranded_gpu_hours": 7832663.999999994,
+   "stranded_gpu_hours": null,
    "fabric_status": "REFUSED (fleet exceeds one fabric)"
   },
   {
