@@ -251,14 +251,14 @@ def format_result(s: Scenario, r: Result) -> str:
 
 
 def format_fabric(fq: dict) -> str:
-    if fq["status"] != "QUALIFIED":
+    if fq["status"] != "FABRIC_DECLARED":
         return ("  fabric: UNQUALIFIED: usable GPU-hours count accelerators, not a coherent cluster "
                 "(pass --fabric PROFILE.json)")
     up, out = fq["scale_up"], fq["scale_out"]
-    return (f"  fabric: {fq['profile_id']} (oldest source {fq['oldest_as_of']}): scale-up domain "
+    return (f"  fabric: FABRIC_DECLARED {fq['profile_id']} (oldest source {fq['oldest_as_of']}): scale-up domain "
             f"{up['domain_size']} x {up['bandwidth_gbps_per_accelerator_unidirectional']:,.0f} Gb/s, "
             f"scale-out {out['bandwidth_gbps_per_accelerator']:,.0f} Gb/s per GPU at 1:{out['oversubscription']:g}, "
-            f"max {out['max_accelerators_per_fabric']:,} GPUs per fabric")
+            f"max {out['max_accelerators_per_fabric']:,} GPUs per fabric. {fq['note']}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -277,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fabric", metavar="PROFILE.json",
                     help="fabric-qualification/v1 profile the GPU-hours assume (see calculator/fabric_profiles/)")
     ap.add_argument("--require-fabric", action="store_true",
-                    help="refuse to report capacity without a qualifying fabric profile")
+                    help="require a valid declared fabric for accounting, without checking workload fit")
     args = ap.parse_args(argv)
 
     if args.list_presets:

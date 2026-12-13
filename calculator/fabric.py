@@ -9,8 +9,9 @@ A fabric profile is a ``fabric-qualification/v1`` profile document. The
 canonical schema and validator live in dimaggi-ai/usable-compute (``fabric/``);
 this module checks the same required fields with the standard library only.
 
-* Without ``--fabric`` the result is labelled UNQUALIFIED: it counts
-  accelerators, not a coherent cluster.
+* With a valid profile the result is FABRIC_DECLARED. GPU-hour accounting
+  is independent of bandwidth. No workload qualification is implied.
+* Without ``--fabric`` the result is labelled UNQUALIFIED.
 * With ``--require-fabric`` an unqualified run is refused.
 * A fleet larger than the profile's ``max_accelerators_per_fabric`` is refused,
   because several fabrics are not one cluster.
@@ -32,6 +33,10 @@ REQUIRED = (
     ("scale_out", "oversubscription"),
     ("scale_out", "max_accelerators_per_fabric"),
 )
+RESULT_SCHEMA = "scheduler-fabric-accounting/v1"
+ACCOUNTING_NOTE = "GPU-hours are fabric-independent accounting. Workload fit and throughput are unverified."
+CHECKPOINT = "checkpoint_bandwidth_gbps_per_accelerator"
+MAX_MAGNITUDE = 10**15
 INTEGER_FIELDS = {"domain_size", "max_accelerators_per_fabric"}
 
 
@@ -42,10 +47,14 @@ class FabricQualificationError(ValueError):
 def _number(path: str, value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise FabricQualificationError(f"{path} must be a number, got {value!r}")
+    if isinstance(value, int) and abs(value) > MAX_MAGNITUDE:
+        raise FabricQualificationError(f"{path} magnitude must not exceed 1e15")
     if not math.isfinite(value):
         raise FabricQualificationError(f"{path} must be finite, got {value!r}")
+    if abs(value) > MAX_MAGNITUDE:
+        raise FabricQualificationError(f"{path} magnitude must not exceed 1e15")
     field = path.split(".")[-1]
-    if field in INTEGER_FIELDS and (value != int(value) or value < 1):
+    if field in INTEGER_FIELDS and (not isinstance(value, int) or value < 1):
         raise FabricQualificationError(f"{path} must be a positive integer, got {value!r}")
     if field == "oversubscription":
         if value < 1:
@@ -53,6 +62,19 @@ def _number(path: str, value: Any) -> float:
     elif value <= 0:
         raise FabricQualificationError(f"{path} must be > 0, got {value!r}")
     return float(value)
+
+
+def _check_date(path: str, value: Any) -> None:
+    error = f"provenance[{path!r}].as_of must be YYYY-MM-DD on or before today (UTC)"
+    if not isinstance(value, str):
+        raise FabricQualificationError(error)
+    try:
+        day = _dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise FabricQualificationError(error) from exc
+    # fromisoformat also accepts compact dates and ISO week dates on newer Python.
+    if day.isoformat() != value or day > _dt.datetime.now(_dt.timezone.utc).date():
+        raise FabricQualificationError(error)
 
 
 def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
@@ -64,7 +86,19 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
     prov = doc.get("provenance")
     if not isinstance(prov, Mapping):
         raise FabricQualificationError("profile has no provenance block")
-    for section, field in REQUIRED:
+    storage = doc.get("storage")
+    if not isinstance(storage, Mapping) or CHECKPOINT not in storage:
+        raise FabricQualificationError(f"storage.{CHECKPOINT} must be supplied or explicitly null")
+    if storage[CHECKPOINT] is None:
+        if not isinstance(storage.get("note"), str) or not storage["note"].strip():
+            raise FabricQualificationError("storage must explain a null checkpoint bandwidth in a note")
+    domains = doc.get("failure_domains")
+    if not isinstance(domains, list) or not domains:
+        raise FabricQualificationError("failure_domains must be a non-empty list")
+    required = list(REQUIRED)
+    if storage[CHECKPOINT] is not None:
+        required.append(("storage", CHECKPOINT))
+    for section, field in required:
         path = f"{section}.{field}"
         block = doc.get(section)
         if not isinstance(block, Mapping) or field not in block:
@@ -75,10 +109,12 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
             raise FabricQualificationError(f"provenance[{path!r}] is missing")
         if not isinstance(entry.get("source"), str) or not entry["source"].strip():
             raise FabricQualificationError(f"provenance[{path!r}].source must be non-empty")
-        try:
-            _dt.date.fromisoformat(str(entry.get("as_of")))
-        except ValueError as exc:
-            raise FabricQualificationError(f"provenance[{path!r}].as_of must be an ISO date") from exc
+        if "as_of" not in entry:
+            raise FabricQualificationError(f"provenance[{path!r}].as_of is missing")
+    # Extra dated entries also contribute to oldest_as_of.
+    for path, entry in prov.items():
+        if isinstance(entry, Mapping) and "as_of" in entry:
+            _check_date(path, entry["as_of"])
     return dict(doc)
 
 
@@ -86,18 +122,20 @@ def load_profile(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as fh:
         try:
             doc = json.load(fh)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise FabricQualificationError(f"fabric profile is not valid JSON: {exc}") from exc
     return validate_profile(doc)
 
 
 def qualification(gpus: int, profile: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Return the fabric-qualification/v1 block that travels with a result."""
+    """Describe the declared fabric separately from the profile input schema."""
     if profile is None:
         return {
-            "schema": SCHEMA, "status": "UNQUALIFIED", "accelerators": gpus,
+            "schema": RESULT_SCHEMA, "status": "UNQUALIFIED", "note": ACCOUNTING_NOTE, "accelerators": gpus,
             "reason": "no fabric profile given: usable GPU-hours count accelerators, not a coherent cluster",
         }
+    # Programmatic callers can bypass load_profile or mutate a previously valid mapping.
+    profile = validate_profile(profile)
     limit = int(profile["scale_out"]["max_accelerators_per_fabric"])
     if gpus > limit:
         raise FabricQualificationError(
@@ -105,9 +143,10 @@ def qualification(gpus: int, profile: Optional[Mapping[str, Any]]) -> Dict[str, 
             "several fabrics are not one coherent cluster. Split the fleet per fabric.")
     dates = sorted(str(v["as_of"]) for v in profile["provenance"].values() if isinstance(v, Mapping) and "as_of" in v)
     return {
-        "schema": SCHEMA, "status": "QUALIFIED", "accelerators": gpus, "profile_id": profile["id"],
+        "schema": RESULT_SCHEMA, "status": "FABRIC_DECLARED", "accelerators": gpus, "profile_id": profile["id"],
         "evidence_class": profile.get("evidence_class", "unknown"),
         "scale_up": dict(profile["scale_up"]), "scale_out": dict(profile["scale_out"]),
         "oldest_as_of": dates[0] if dates else None,
-        "note": "Qualification states the fabric the GPU-hours assume; it is not a measurement of that fabric.",
+        "storage": dict(profile["storage"]), "failure_domains": list(profile["failure_domains"]),
+        "note": ACCOUNTING_NOTE,
     }

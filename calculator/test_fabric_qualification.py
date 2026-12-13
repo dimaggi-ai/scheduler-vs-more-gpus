@@ -4,6 +4,7 @@ Run: python3 calculator/test_fabric_qualification.py
 """
 
 import copy
+import datetime as dt
 import json
 import subprocess
 import sys
@@ -18,6 +19,13 @@ from fabric import FabricQualificationError, load_profile, qualification, valida
 from stranded_capacity import PRESETS, compute  # noqa: E402
 
 PROFILES = sorted((HERE / "fabric_profiles").glob("*.json"))
+
+# Strict provenance fixtures shared with the other fabric-qualification consumers.
+INVALID_DATES = (
+    "2099-01-01", "20261207", "2024-W01-1", "2023-02-29", "2024-2-9",
+    " 2024-02-29", "2024-02-29 ", "2024-02-29T00:00:00Z", "late 2026",
+    None, True, 20261207, dt.datetime(2024, 2, 29),
+)
 
 
 def cli(*args):
@@ -52,19 +60,112 @@ class ProfileValidation(unittest.TestCase):
                     doc[section][field] = -1
                 else:
                     doc[section][field] = True
-                with self.subTest(path=path, mutation=mutation), self.assertRaises(FabricQualificationError):
+                with self.subTest(path=path, mutation=mutation):
+                    with self.assertRaises(FabricQualificationError) as error:
+                        validate_profile(doc)
+                    expected = {
+                        "drop_value": f"{path} is missing",
+                        "drop_source": f"provenance[{path!r}].source must be non-empty",
+                        "bad_date": f"provenance[{path!r}].as_of must be YYYY-MM-DD",
+                        "nan": f"{path} must be finite",
+                        "negative": f"{path} must be",
+                        "bool": f"{path} must be a number",
+                    }
+                    self.assertIn(expected[mutation], str(error.exception))
+
+    def test_dates_are_calendar_days_through_today_utc(self):
+        doc = load_profile(PROFILES[0])
+        today = dt.datetime.now(dt.timezone.utc).date()
+        tomorrow = (today + dt.timedelta(days=1)).isoformat()
+        for path, entry in doc["provenance"].items():
+            for bad in (*INVALID_DATES, tomorrow, dt.date(2024, 2, 29)):
+                entry["as_of"] = bad
+                with self.subTest(path=path, bad=bad):
+                    with self.assertRaises(FabricQualificationError) as failure:
+                        validate_profile(doc)
+                    self.assertIn(f"provenance[{path!r}].as_of", str(failure.exception))
+                    self.assertIn("YYYY-MM-DD", str(failure.exception))
+            for good in ("2024-02-29", today.isoformat()):
+                entry["as_of"] = good
+                self.assertEqual(validate_profile(doc), doc)
+
+    def test_direct_qualification_checks_dates_used_in_output(self):
+        doc = load_profile(PROFILES[0])
+        for path in ("scale_up.domain_size", "storage.checkpoint_bandwidth_gbps_per_accelerator"):
+            doc["provenance"][path] = {"source": "test fixture", "as_of": "2099-01-01"}
+            with self.subTest(path=path), self.assertRaisesRegex(FabricQualificationError, "as_of"):
+                qualification(8, doc)
+            doc["provenance"][path]["as_of"] = "2020-02-29"
+            self.assertEqual(qualification(8, doc)["oldest_as_of"], "2020-02-29")
+
+    def test_number_types_and_magnitudes_are_checked_before_conversion(self):
+        for path in ("scale_up.domain_size", "scale_out.max_accelerators_per_fabric",
+                     "scale_out.oversubscription", "scale_out.bandwidth_gbps_per_accelerator",
+                     "scale_up.bandwidth_gbps_per_accelerator_unidirectional"):
+            section, field = path.split(".")
+            doc = load_profile(PROFILES[0])
+            cases = [(10**400, "magnitude"), (10**15 + 1, "magnitude"), (float("inf"), "finite")]
+            if field in ("domain_size", "max_accelerators_per_fabric"):
+                cases.append((float(doc[section][field]), "positive integer"))
+            for bad, reason in cases:
+                doc[section][field] = bad
+                with self.subTest(path=path, reason=reason), self.assertRaisesRegex(FabricQualificationError, reason):
+                    qualification(155410, doc)
+            doc[section][field] = 10**15
+            self.assertEqual(validate_profile(doc), doc)
+
+    def test_storage_and_failure_domains_are_mandatory(self):
+        for key in ("storage", "failure_domains"):
+            for value in (None, [], {}):
+                doc = load_profile(PROFILES[0])
+                doc[key] = value
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(FabricQualificationError, key):
                     validate_profile(doc)
+        doc = load_profile(PROFILES[0])
+        doc["storage"] = {"checkpoint_bandwidth_gbps_per_accelerator": None, "note": " "}
+        with self.assertRaisesRegex(FabricQualificationError, "note"):
+            validate_profile(doc)
+        doc["storage"] = {"note": "source supplies no bandwidth"}
+        with self.assertRaisesRegex(FabricQualificationError, "checkpoint_bandwidth"):
+            validate_profile(doc)
+
+    def test_checkpoint_value_requires_valid_dated_source_and_recovers(self):
+        path = "storage.checkpoint_bandwidth_gbps_per_accelerator"
+        field = path.split(".")[1]
+        doc = load_profile(PROFILES[0])
+        doc["storage"][field] = 1
+        with self.assertRaisesRegex(FabricQualificationError, "provenance.*checkpoint_bandwidth"):
+            validate_profile(doc)
+        for bad, reason in (({"source": "", "as_of": "2024-02-29"}, "source"),
+                            ({"source": "scenario", "as_of": "2099-01-01"}, "as_of")):
+            doc["provenance"][path] = bad
+            with self.assertRaisesRegex(FabricQualificationError, reason):
+                validate_profile(doc)
+        doc["provenance"][path] = {"source": "scenario", "as_of": "2024-02-29"}
+        for bad in (0, -1, True, float("nan"), float("inf"), 10**400):
+            doc["storage"][field] = bad
+            with self.subTest(value=bad), self.assertRaisesRegex(FabricQualificationError, "storage.checkpoint"):
+                validate_profile(doc)
+        doc["storage"][field] = 0.5
+        self.assertEqual(qualification(8, doc)["storage"][field], 0.5)
+
+    def test_profile_sources_and_storage_are_current(self):
+        rubin = load_profile(HERE / "fabric_profiles" / "vera-rubin-nvl72-1600g.json")
+        for path in ("scale_up.bandwidth_gbps_per_accelerator_unidirectional", "scale_out.bandwidth_gbps_per_accelerator"):
+            self.assertIn("developer.nvidia.com/blog/", rubin["provenance"][path]["source"])
+        h100 = load_profile(HERE / "fabric_profiles" / "hgx-h100-8gpu-400g-roce.json")
+        self.assertEqual(h100["storage"]["checkpoint_bandwidth_gbps_per_accelerator"], 0.977)
 
     def test_oversubscription_below_one_is_refused(self):
         doc = json.loads(PROFILES[0].read_text())
         doc["scale_out"]["oversubscription"] = 0.5
-        with self.assertRaises(FabricQualificationError):
+        with self.assertRaisesRegex(FabricQualificationError, "oversubscription must be >= 1"):
             validate_profile(doc)
 
     def test_wrong_schema_is_refused(self):
         doc = json.loads(PROFILES[0].read_text())
         doc["schema"] = "fabric-qualification/v0"
-        with self.assertRaises(FabricQualificationError):
+        with self.assertRaisesRegex(FabricQualificationError, "not a fabric-qualification/v1 profile"):
             validate_profile(doc)
 
 
@@ -76,9 +177,30 @@ class Qualification(unittest.TestCase):
     def test_fleet_larger_than_one_fabric_is_refused(self):
         doc = load_profile(HERE / "fabric_profiles" / "gb300-nvl72-800g.json")
         limit = doc["scale_out"]["max_accelerators_per_fabric"]
-        self.assertEqual(qualification(limit, doc)["status"], "QUALIFIED")
-        with self.assertRaises(FabricQualificationError):
+        self.assertEqual(qualification(limit, doc)["status"], "FABRIC_DECLARED")
+        with self.assertRaisesRegex(FabricQualificationError, "exceed the profile's max_accelerators_per_fabric"):
             qualification(limit + 1, doc)
+
+    def test_result_schema_and_status_only_declare_the_fabric(self):
+        doc = load_profile(PROFILES[0])
+        doc["scale_out"]["bandwidth_gbps_per_accelerator"] = 0.001
+        for profile, expected in ((doc, "FABRIC_DECLARED"), (None, "UNQUALIFIED")):
+            q = qualification(8, profile)
+            self.assertEqual(q["schema"], "scheduler-fabric-accounting/v1")
+            self.assertEqual(q["status"], expected)
+            self.assertIn("fabric-independent accounting", q["note"])
+            if profile:
+                self.assertEqual(q["failure_domains"], doc["failure_domains"])
+
+    def test_rerun_does_not_report_refused_hours(self):
+        output = json.loads((HERE / "fabric_rerun.json").read_text())
+        refused = [r for r in output["rows"] if r["fabric_status"].startswith("REFUSED")]
+        self.assertTrue(refused)
+        for row in refused:
+            self.assertIsNone(row["usable_gpu_hours"])
+        declared = [r for r in output["rows"] if r["fabric_status"] == "FABRIC_DECLARED"]
+        self.assertTrue(declared)
+        self.assertTrue(all(r["usable_gpu_hours"] is not None for r in declared))
 
     def test_qualification_does_not_change_gpu_hours(self):
         s = PRESETS["typical-composite"]
@@ -92,16 +214,23 @@ class Cli(unittest.TestCase):
         run = cli("--preset", "typical-composite", "--require-fabric", "--json")
         self.assertEqual(run.returncode, 2)
         self.assertEqual(run.stdout, "")
-        self.assertIn("REFUSE", run.stderr)
+        self.assertIn("REFUSE: --require-fabric: no fabric profile given", run.stderr)
 
     def test_fabric_profile_qualifies_json_output(self):
         run = cli("--preset", "typical-composite", "--fabric", str(HERE / "fabric_profiles" / "vera-rubin-nvl72-1600g.json"),
                   "--require-fabric", "--json")
         self.assertEqual(run.returncode, 0, run.stderr)
         out = json.loads(run.stdout)
-        self.assertEqual(out["fabric_qualification"]["status"], "QUALIFIED")
+        self.assertEqual(out["fabric_qualification"]["status"], "FABRIC_DECLARED")
         self.assertEqual(out["fabric_qualification"]["profile_id"], "vera-rubin-nvl72-1600g")
         self.assertEqual(out["result"], compute(PRESETS["typical-composite"]).as_dict())
+
+    def test_named_fabric_text_is_accounting_only(self):
+        run = cli("--preset", "typical-composite", "--fabric", str(PROFILES[0]))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("FABRIC_DECLARED", run.stdout)
+        self.assertIn("fabric-independent accounting", run.stdout)
+        self.assertNotIn("UNQUALIFIED", run.stdout)
 
     def test_default_output_is_flagged_unqualified(self):
         run = cli("--preset", "typical-composite")
@@ -116,12 +245,32 @@ class Cli(unittest.TestCase):
             bad.write_text(json.dumps(doc))
             run = cli("--preset", "typical-composite", "--fabric", str(bad), "--json")
             self.assertEqual(run.returncode, 2)
+            self.assertIn("provenance['scale_out.oversubscription'] is missing", run.stderr)
             run = cli("--preset", "typical-composite", "--fabric", str(Path(tmp) / "missing.json"), "--json")
             self.assertEqual(run.returncode, 2)
+            self.assertIn("REFUSE: cannot read fabric profile", run.stderr)
             doc["provenance"]["scale_out.oversubscription"] = json.loads(PROFILES[0].read_text())["provenance"]["scale_out.oversubscription"]
             bad.write_text(json.dumps(doc))
             run = cli("--preset", "typical-composite", "--fabric", str(bad), "--json")
             self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_invalid_profile_date_refused_before_reporting_capacity_then_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profile.json"
+            doc = load_profile(PROFILES[0])
+            args = ("--preset", "typical-composite", "--require-fabric", "--fabric", str(path), "--json")
+            for bad in ("2099-01-01", "20261207"):
+                doc["provenance"]["scale_out.oversubscription"]["as_of"] = bad
+                path.write_text(json.dumps(doc))
+                run = cli(*args)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn("provenance['scale_out.oversubscription'].as_of", run.stderr)
+            doc["provenance"]["scale_out.oversubscription"]["as_of"] = "2024-02-29"
+            path.write_text(json.dumps(doc))
+            run = cli(*args)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["fabric_qualification"]["status"], "FABRIC_DECLARED")
 
     def test_fleet_over_fabric_limit_is_refused_via_cli(self):
         run = cli("--gpus", "30000", "--fabric", str(HERE / "fabric_profiles" / "gb300-nvl72-800g.json"))

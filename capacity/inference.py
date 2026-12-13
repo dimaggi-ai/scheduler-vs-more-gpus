@@ -184,6 +184,7 @@ def simulate(requests, hardware, *, parameters=7e9, bytes_per_parameter=2,
     horizon=now-min((r.arrival_s for r in requests),default=0)
     successful=[r for r in done if not r['rejected'] and r['slo_met']]
     result = dict(evidence_class='simulated',input_class='scenario',hardware=asdict(hardware),policy=policy,
+                fabric_qualification={'status': 'NOT_A_CLUSTER', 'scope': 'single_device'},
                 peak_concurrency=peak_concurrency,makespan_s=horizon,requests=sorted(done,key=lambda r:r['id']),
                 slo_attainment=len(successful)/max(1,len(done)),
                 slo_goodput_output_tokens_s=sum(r['output_tokens'] for r in successful)/horizon if horizon>0 else 0.,

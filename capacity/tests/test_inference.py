@@ -34,3 +34,9 @@ def test_strict_slo_and_input_validation():
     with pytest.raises(ValueError): Request(float('nan'),1,1)
     with pytest.raises(ValueError): Hardware('bad',1,1,float('inf'))
     with pytest.raises(ValueError): simulate([],HW,max_batch=0)
+
+
+def test_single_device_is_never_a_cluster_capacity_claim():
+    for requests in ([], [Request(0,128,10)], [Request(0,1000000,100,1000000)]):
+        result = simulate(requests, HW)
+        assert result["fabric_qualification"]["status"] == "NOT_A_CLUSTER"
