@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 475" role="img">
+<title>Attempts above a hypothetical domain width</title><rect width="860" height="475" fill="#f5f8fb"/>
+<g fill="#142d44" font-family="sans-serif">
+<text x="22" y="35" font-size="24" font-weight="bold">Attempts above a hypothetical domain width</text>
+<text x="22" y="65" font-size="16">DERIVED · historical attempts  /  Percent of attempts wider than threshold</text>
+<text x="22" y="105" font-size="17">Calibration > 4  (10330/124612)</text>
+<rect x="320" y="88" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="88" width="224.928" height="23" fill="#096b68"/>
+<text x="831" y="105" text-anchor="end" font-size="17">8.290</text>
+<text x="22" y="147" font-size="17">Calibration > 8  (1537/124612)</text>
+<rect x="320" y="130" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="130" width="33.467" height="23" fill="#096b68"/>
+<text x="831" y="147" text-anchor="end" font-size="17">1.233</text>
+<text x="22" y="189" font-size="17">Calibration > 16  (251/124612)</text>
+<rect x="320" y="172" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="172" width="5.465" height="23" fill="#096b68"/>
+<text x="831" y="189" text-anchor="end" font-size="17">0.201</text>
+<text x="22" y="231" font-size="17">Calibration > 32  (24/124612)</text>
+<rect x="320" y="214" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="214" width="0.523" height="23" fill="#096b68"/>
+<text x="831" y="231" text-anchor="end" font-size="17">0.019</text>
+<text x="22" y="273" font-size="17">Validation > 4  (3709/26820)</text>
+<rect x="320" y="256" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="256" width="375.233" height="23" fill="#335997"/>
+<text x="831" y="273" text-anchor="end" font-size="17">13.829</text>
+<text x="22" y="315" font-size="17">Validation > 8  (904/26820)</text>
+<rect x="320" y="298" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="298" width="91.456" height="23" fill="#335997"/>
+<text x="831" y="315" text-anchor="end" font-size="17">3.371</text>
+<text x="22" y="357" font-size="17">Validation > 16  (274/26820)</text>
+<rect x="320" y="340" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="340" width="27.720" height="23" fill="#335997"/>
+<text x="831" y="357" text-anchor="end" font-size="17">1.022</text>
+<text x="22" y="399" font-size="17">Validation > 32  (48/26820)</text>
+<rect x="320" y="382" width="407" height="23" fill="#e1e8ef"/>
+<rect x="320" y="382" width="4.856" height="23" fill="#335997"/>
+<text x="831" y="399" text-anchor="end" font-size="17">0.179</text>
+<text x="320" y="456" font-size="15">0</text><text x="727" y="456" text-anchor="end" font-size="15">15</text></g></svg>
