@@ -240,6 +240,89 @@ class ProfileValidation(unittest.TestCase):
             validate_profile(doc)
 
 
+class DeclarationBoundary(unittest.TestCase):
+    def test_duplicate_json_names_are_refused_at_every_depth(self):
+        doc = json.loads(PROFILES[0].read_text())
+        original = json.dumps(doc)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.json"
+            for raw in (
+                '{"id": "old",' + original[1:],
+                original.replace('"domain_size":', '"domain_size": 1, "domain_size":'),
+                original.replace('"domain_size":', r'"domain\u005fsize": 1, "domain_size":'),
+                original.replace('"as_of":', '"as_of": "2020-01-01", "as_of":', 1),
+                '{"extra": [[{"tag": 1, "tag": 1}]],' + original[1:],
+                '{"evidence_class": "MEASURED",' + original[1:],
+            ):
+                path.write_text(raw)
+                self.assertNotEqual(raw, original)
+                with self.assertRaisesRegex(FabricQualificationError, "duplicate"):
+                    load_profile(path)
+            path.write_text(original)
+            self.assertEqual(load_profile(path), doc)
+
+    def test_declared_profiles_cannot_promote_measurements_or_embed_receipts(self):
+        receipt = {"source": "fixture", "as_of": "2024-01-01", "cluster_id": "c", "run_id": "r"}
+        invalid = [
+            {"evidence_class": level} for level in
+            ("MEASURED", "EMULATED-MEASURED", "production_qualified", "ＭＥＡＳＵＲＥＤ", "measured ", {}, True)
+        ]
+        invalid += [{name: "MEASURED"} for name in
+                    ("evidence class", "evidence.class", "evidenceClass", "ｅvidenceClass", "evidence\u200bclass")]
+        invalid += [{name: receipt} for name in
+                    ("measurement_receipt", "receipt", "evidenceReceipt", "Measurement.Receipt", "measurｅment receipt")]
+        invalid += [{name: True} for name in ("measured", "isMeasured", "measured_at", "measuredValue", "measurementSource")]
+        invalid += [{"observation": receipt}, {"labels": ["eMulaTed-measURed"]}]
+        for fields in invalid:
+            for section in (None, "storage", "scale_up", "scale_out", "provenance"):
+                doc = load_profile(PROFILES[0])
+                if section is None:
+                    doc.update(fields)
+                else:
+                    doc[section]["extra"] = [{"inner": [fields]}]
+                for check in (validate_profile, lambda profile: qualification(64, profile)):
+                    with self.subTest(section=section, fields=fields), self.assertRaises(FabricQualificationError):
+                        check(doc)
+        for label in ("ASSUMPTION", "scenario", "SIMULATED"):
+            doc = load_profile(PROFILES[0])
+            doc["evidence_class"] = label
+            doc["provenance"]["scale_up.domain_size"]["source"] = "Published estimates, not measured throughput"
+            self.assertEqual(qualification(64, doc)["evidence_class"], label)
+
+    def test_nested_metadata_is_a_snapshot_in_both_directions(self):
+        doc = load_profile(PROFILES[0])
+        doc["storage"]["extra"] = [{"chip": {"revision": "A"}}]
+        validated = validate_profile(doc)
+        result = qualification(64, doc)
+        doc["storage"]["extra"][0]["chip"]["revision"] = "B"
+        for returned in (validated, result):
+            self.assertEqual(returned["storage"]["extra"][0]["chip"], {"revision": "A"})
+            returned["storage"]["extra"][0]["chip"]["revision"] = "C"
+            self.assertEqual(doc["storage"]["extra"][0]["chip"]["revision"], "B")
+
+    def test_cli_declared_only_refuses_before_accounting_and_recovers(self):
+        doc = load_profile(PROFILES[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.json"
+            args = ("--preset", "typical-composite", "--fabric", str(path), "--require-fabric", "--json")
+            for raw in (
+                json.dumps(doc).replace('"domain_size":', '"domain_size": 1, "domain_size":'),
+                json.dumps(dict(doc, evidence_class="MEASURED")),
+                json.dumps(dict(doc, storage=dict(doc["storage"], measurement_receipt={"value": 1}))),
+            ):
+                path.write_text(raw)
+                result = cli(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("REFUSE:", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "")
+            path.write_text(json.dumps(doc))
+            result = cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = qualification(PRESETS["typical-composite"].gpus, doc)
+            self.assertEqual(json.loads(result.stdout)["fabric_qualification"], expected)
+
+
 class Qualification(unittest.TestCase):
     def test_without_profile_result_is_unqualified_not_silent(self):
         q = qualification(1024, None)

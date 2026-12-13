@@ -11,6 +11,8 @@ this module checks the same required fields with the standard library only.
 
 * With a valid profile the result is FABRIC_DECLARED. GPU-hour accounting
   is independent of bandwidth. No workload qualification is implied.
+* Profiles describe assumptions and dated sources. Measurement receipts and
+  elevated evidence labels are refused, including in extension metadata.
 * Without ``--fabric`` the result is labelled UNQUALIFIED.
 * With ``--require-fabric`` an unqualified run is refused.
 * A fleet larger than the profile's ``max_accelerators_per_fabric`` is refused,
@@ -22,6 +24,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import math
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
@@ -82,12 +85,56 @@ def _valid_key(key: Any) -> bool:
     return type(key) is str and key.isprintable() and bool(key.strip())
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> Dict[str, Any]:
+    """The JSON decoder calls this on each object, before keys can be overwritten."""
+    result: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise FabricQualificationError("fabric profile JSON contains a duplicate key")
+        result[key] = value
+    return result
+
+
+# Only labels describing a declaration belong on this accounting route.
+# The descriptive vendor label is part of the shipped v1 profiles.
+_DECLARED_CLASSES = {
+    "assumption", "scenario", "simulated", "declared", "unknown", "derived",
+    "vendor-spec", "vendor-spec and scenario assumptions (see provenance basis)",
+}
+_MEASUREMENT_LABELS = {"measured", "emulatedmeasured", "productionqualified"}
+
+
+def _token(text: str) -> str:
+    """Fold case, compatibility forms and separators for reserved metadata."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text).casefold() if c.isalnum())
+
+
+def _check_declaration(obj: Dict[str, Any]) -> None:
+    fields = set()
+    for name, value in obj.items():
+        key = _token(name)
+        fields.add(key)
+        if key.endswith("evidenceclass"):
+            if (name != "evidence_class" or not isinstance(value, str)
+                    or value.casefold() not in _DECLARED_CLASSES):
+                raise FabricQualificationError("unsupported evidence class for a fabric declaration")
+        if ("receipt" in key or "measurement" in key or key == "productionqualified"
+                or key.startswith(("measured", "emulatedmeasured")) or key.endswith("measured")):
+            raise FabricQualificationError("measurement metadata cannot accompany a fabric declaration")
+    if {"clusterid", "runid"} <= fields:
+        raise FabricQualificationError("run receipts cannot accompany a fabric declaration")
+
+
 def _checked_document(doc: Mapping[str, Any]) -> Dict[str, Any]:
     """Include optional metadata in validation before returning or copying it."""
     profile = dict(doc)
     try:
         # Reject cycles, unsupported values, non-finite numbers and lone surrogates.
-        json.dumps(profile, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        encoded = json.dumps(profile, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        # Detach every list and object, even inside optional extension metadata.
+        snapshot = json.loads(encoded, object_pairs_hook=_unique_object)
+    except FabricQualificationError:
+        raise
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise FabricQualificationError("profile must be finite UTF-8 JSON") from exc
 
@@ -102,7 +149,19 @@ def _checked_document(doc: Mapping[str, Any]) -> Dict[str, Any]:
             pending.extend(value.values())
         elif isinstance(value, (list, tuple)):
             pending.extend(value)
-    return profile
+    # Check the exact JSON snapshot returned to the caller. Match complete
+    # labels, not substrings of prose such as "not a measured deployment".
+    pending = [snapshot]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            _check_declaration(value)
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and _token(value) in _MEASUREMENT_LABELS:
+            raise FabricQualificationError("measurement labels cannot accompany a fabric declaration")
+    return snapshot
 
 
 def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
@@ -154,7 +213,9 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
 def load_profile(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as fh:
         try:
-            doc = json.load(fh)
+            doc = json.load(fh, object_pairs_hook=_unique_object)
+        except FabricQualificationError:
+            raise
         except (ValueError, RecursionError) as exc:
             raise FabricQualificationError("fabric profile is not valid JSON") from exc
     return validate_profile(doc)
