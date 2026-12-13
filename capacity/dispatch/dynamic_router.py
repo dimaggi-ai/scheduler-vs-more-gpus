@@ -343,6 +343,8 @@ class InferenceRequest:
             raise RoutingValidationError("request_id must be a non-empty string")
         if not isinstance(self.prefix_hash, str):
             raise RoutingValidationError("prefix_hash must be a string")
+        if type(self.allow_degraded_fabric) is not bool:
+            raise RoutingValidationError("allow_degraded_fabric must be a boolean")
         if not isinstance(self.stage, PodRole):
             object.__setattr__(self, "stage", PodRole(self.stage))
         _require_non_negative_int("prompt_tokens", self.prompt_tokens)
@@ -466,7 +468,7 @@ class DynamicLoadBalancer:
                 rejected[pod_id] = fabric_reason or "fabric_refused"
                 continue
 
-            if eff_status == FabricStatus.DEGRADED and not request.allow_degraded_fabric:
+            if eff_status == FabricStatus.DEGRADED and request.allow_degraded_fabric is not True:
                 rejected[pod_id] = "fabric_degraded_not_allowed"
                 continue
 
@@ -821,10 +823,15 @@ def simulate_workload_vs_round_robin(
     r_slo_rate = round(rr_slo_pass / num_requests, 4)
     r_goodput = round(rr_total_tokens / max(rr_total_time_s, 1e-6), 2)
 
-    goodput_delta_pct = round(
-        ((d_goodput - r_goodput) / r_goodput) * 100.0 if r_goodput > 0 else 0.0,
-        2,
-    )
+    goodput_delta = d_goodput - r_goodput
+    if r_goodput == 0:
+        goodput_change = {
+            "goodput_delta_pct": None,
+            "goodput_delta_pct_reason": "zero_round_robin_goodput",
+            "goodput_delta_tokens_per_s": goodput_delta,
+        }
+    else:
+        goodput_change = {"goodput_delta_pct": round((goodput_delta / r_goodput) * 100.0, 2)}
     p99_reduction_pct = round(
         ((r_p99 - d_p99) / r_p99) * 100.0 if r_p99 > 0 else 0.0,
         2,
@@ -865,7 +872,7 @@ def simulate_workload_vs_round_robin(
             "p99_ttft_reduction_pct": p99_reduction_pct,
             "kv_cache_hit_rate_gain": round(d_hit_rate - r_hit_rate, 4),
             "slo_pass_rate_gain": round(d_slo_rate - r_slo_rate, 4),
-            "goodput_delta_pct": goodput_delta_pct,
+            **goodput_change,
         },
     }
 

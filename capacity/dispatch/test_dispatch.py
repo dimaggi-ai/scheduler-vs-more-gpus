@@ -732,6 +732,26 @@ class TestDimaggiDispatch(unittest.TestCase):
         self.assertIn("pod-refused", dec.rejected_pods)
         self.assertIn("pod-multisite", dec.rejected_pods)
 
+    def test_degraded_opt_in_requires_a_boolean_and_is_per_request(self) -> None:
+        fabric = _make_qualified_fabric()
+        lb = DynamicLoadBalancer([
+            CoherentPod("warm", FabricStatus.DEGRADED, PodRole.UNIFIED, fabric, {"prefix"}),
+            CoherentPod("cold", FabricStatus.QUALIFIED, PodRole.UNIFIED, fabric),
+        ])
+        for invalid in ("false", "true", "", 1, 0, 1.0, None, [], {"allow": True}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(RoutingValidationError, "allow_degraded_fabric must be a boolean"):
+                    InferenceRequest("bad", "prefix", allow_degraded_fabric=invalid)
+
+        for flag, expected in ((False, "cold"), (True, "warm"), (False, "cold")):
+            request = InferenceRequest("retry", "prefix", allow_degraded_fabric=flag)
+            decision = lb.route(request, TEST_WORKLOAD_REQUIREMENTS)
+            self.assertEqual(decision.selected_pod_id, expected)
+            if not flag:
+                self.assertEqual(decision.rejected_pods, {"warm": "fabric_degraded_not_allowed"})
+        default = lb.route(InferenceRequest("default", "prefix"), TEST_WORKLOAD_REQUIREMENTS)
+        self.assertEqual(default.selected_pod_id, "cold")
+
     def test_circuit_breaker_trip_and_recovery(self) -> None:
         """Repeated SLO timeouts trip OPEN; pod is bypassed until recovery succeeds."""
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout_s=20.0)
@@ -866,6 +886,28 @@ class TestDimaggiDispatch(unittest.TestCase):
             TEST_WORKLOAD_REQUIREMENTS,
         )
         self.assertEqual(dec.selected_pod_id, "pod-clean")
+
+    def test_zero_round_robin_goodput_has_no_relative_change(self) -> None:
+        for seed, expected in ((5, 1625.44), (20, 0.0)):
+            with self.subTest(seed=seed):
+                result = simulate_workload_vs_round_robin(num_requests=1, seed=seed)
+                report = json.loads(json.dumps(result, allow_nan=False))
+                self.assertEqual(report["round_robin"]["goodput_tokens_per_s"], 0.0)
+                self.assertEqual(report["dispatch"]["goodput_tokens_per_s"], expected)
+                deltas = report["deltas"]
+                self.assertIsNone(deltas["goodput_delta_pct"])
+                self.assertEqual(deltas["goodput_delta_pct_reason"], "zero_round_robin_goodput")
+                self.assertEqual(deltas["goodput_delta_tokens_per_s"], expected)
+
+    def test_positive_round_robin_goodput_preserves_percentage_and_fields(self) -> None:
+        for seed, expected in ((0, 0.22), (177, -100.0)):
+            with self.subTest(seed=seed):
+                result = simulate_workload_vs_round_robin(num_requests=1, seed=seed)
+                self.assertGreater(result["round_robin"]["goodput_tokens_per_s"], 0.0)
+                deltas = result["deltas"]
+                self.assertEqual(deltas["goodput_delta_pct"], expected)
+                self.assertNotIn("goodput_delta_pct_reason", deltas)
+                self.assertNotIn("goodput_delta_tokens_per_s", deltas)
 
     def test_deterministic_benchmark_beats_naive_round_robin(self) -> None:
         """DIMAGGI Dispatch deterministically beats naive round-robin on KV hit rate and p99 TTFT."""
