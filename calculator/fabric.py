@@ -112,6 +112,10 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
             raise FabricQualificationError(f"provenance[{path!r}].as_of is missing")
     # Extra dated entries also contribute to oldest_as_of.
     for path, entry in prov.items():
+        # Direct calls can bypass JSON object keys. Reject before formatting
+        # a key, which can itself fail for oversized integers.
+        if not isinstance(path, str):
+            raise FabricQualificationError("provenance keys must be strings")
         if isinstance(entry, Mapping) and "as_of" in entry:
             if not isinstance(entry.get("source"), str) or not entry["source"].strip():
                 raise FabricQualificationError(f"provenance[{path!r}].source must be non-empty")

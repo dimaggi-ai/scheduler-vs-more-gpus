@@ -229,6 +229,21 @@ class Qualification(unittest.TestCase):
             doc["provenance"]["extra"]["source"] = "synthetic fixture"
             self.assertEqual(qualification(8, doc)["oldest_as_of"], "2020-01-01")
 
+    def test_programmatic_provenance_keys_must_be_strings_before_formatting(self):
+        original = load_profile(PROFILES[0])
+        reference = qualification(8, original)
+        for key in (1, None, False, ("source",), 10**5000):
+            for entry in ({"source": "synthetic", "as_of": "2020-01-01"},
+                          {"source": " ", "as_of": "2020-01-01"}, {}):
+                with self.subTest(key_type=type(key).__name__, entry=entry):
+                    doc = copy.deepcopy(original)
+                    doc["provenance"][key] = entry
+                    for check in (validate_profile, lambda profile: qualification(8, profile)):
+                        with self.assertRaisesRegex(FabricQualificationError, "provenance.*string"):
+                            check(doc)
+                    del doc["provenance"][key]
+                    self.assertEqual(qualification(8, doc), reference)
+
     def test_qualification_does_not_change_gpu_hours(self):
         s = PRESETS["typical-composite"]
         before = compute(s).as_dict()
