@@ -125,6 +125,18 @@ def _check_declaration(obj: Dict[str, Any]) -> None:
         raise FabricQualificationError("run receipts cannot accompany a fabric declaration")
 
 
+def _check_claim_fields(doc: Mapping[str, Any]) -> None:
+    """Reserve site declarations on the profile and its direct fabric blocks only."""
+    for section in (None, "scale_up", "scale_out", "storage"):
+        block = doc if section is None else doc.get(section)
+        if not isinstance(block, Mapping):
+            continue  # Required block types are checked separately.
+        for name in ("sites", "single_fabric", "site_claims"):
+            if name in block:
+                path = f"{section}.{name}" if section else name
+                raise FabricQualificationError(f"{path}: belongs on a claim because a profile describes one fabric")
+
+
 def _checked_document(doc: Mapping[str, Any]) -> Dict[str, Any]:
     """Include optional metadata in validation before returning or copying it."""
     profile = dict(doc)
@@ -149,8 +161,9 @@ def _checked_document(doc: Mapping[str, Any]) -> Dict[str, Any]:
             pending.extend(value.values())
         elif isinstance(value, (list, tuple)):
             pending.extend(value)
-    # Check the exact JSON snapshot returned to the caller. Match complete
-    # labels, not substrings of prose such as "not a measured deployment".
+    # A mapping can expose different fields when serialized.
+    _check_claim_fields(snapshot)
+    # Match complete labels, not substrings of prose such as "not a measured deployment".
     pending = [snapshot]
     while pending:
         value = pending.pop()
@@ -168,6 +181,7 @@ def validate_profile(doc: Mapping[str, Any]) -> Dict[str, Any]:
     """Check a fabric profile; raise FabricQualificationError when it does not qualify."""
     if not isinstance(doc, Mapping) or doc.get("schema") != SCHEMA or doc.get("kind") != "profile":
         raise FabricQualificationError(f"not a {SCHEMA} profile document")
+    _check_claim_fields(doc)
     if not isinstance(doc.get("id"), str) or not doc["id"].strip():
         raise FabricQualificationError("profile id must be a non-empty string")
     prov = doc.get("provenance")

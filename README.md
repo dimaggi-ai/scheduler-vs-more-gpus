@@ -55,7 +55,15 @@ LP capacity can be reclaimed for HP work; its service terms differ [37, §4.2].
 python3 calculator/stranded_capacity.py --list-presets
 python3 calculator/stranded_capacity.py --preset typical-composite
 python3 calculator/stranded_capacity.py --preset typical-composite --gpus 2048 --allocation-efficiency 0.5 --json
+python3 calculator/stranded_capacity.py --preset typical-composite --fabric calculator/fabric_profiles/hgx-h100-8gpu-400g-roce.json --require-fabric --json
 ```
+
+Each [fabric profile](docs/fabric-qualification.md) describes one fabric. Keep
+`sites`, `single_fabric` and `site_claims` on the capacity claim. The calculator
+refuses those keys at the profile root or directly in `scale_up`, `scale_out` or
+`storage`, even with a null value. Run each fabric separately. `FABRIC_DECLARED`
+records the dated fabric assumptions. GPU-hour totals are independent of
+bandwidth, and workload fit remains unverified.
 
 An illustrative composite cluster (all assumptions: one 4 h control-plane event, 80% allocation, 0.90 productive ratio) realizes **71.6%** of its nominal month. The control-plane event — the thing that gets a postmortem — contributes 2% of that loss.
 

@@ -6,6 +6,7 @@ Run: python3 calculator/test_fabric_qualification.py
 import copy
 import datetime as dt
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,6 +242,79 @@ class ProfileValidation(unittest.TestCase):
 
 
 class DeclarationBoundary(unittest.TestCase):
+    def test_site_fields_belong_only_to_claims_regardless_of_value(self):
+        doc = load_profile(PROFILES[0])
+        expected = qualification(64, doc)
+        for section in (None, "scale_up", "scale_out", "storage"):
+            block = doc if section is None else doc[section]
+            for name, values in (("sites", (1, 2, None)), ("single_fabric", (True, False, None)),
+                                 ("site_claims", ([], [{"sites": 1}], None))):
+                path = f"{section}.{name}" if section else name
+                for value in values:
+                    block[name] = value
+                    for check in (validate_profile, lambda profile: qualification(64, profile)):
+                        with self.subTest(path=path, value=value, check=check.__name__):
+                            with self.assertRaises(FabricQualificationError) as failure:
+                                check(doc)
+                            self.assertIn(path, str(failure.exception))
+                    del block[name]
+                    self.assertEqual(qualification(64, doc), expected)
+
+    def test_site_checks_leave_unrelated_metadata_intact(self):
+        doc = load_profile(PROFILES[0])
+        doc["provenance"]["sites"] = {"source": "fixture", "as_of": "2024-01-01"}
+        doc["scale_out"]["note"] = "Separate sites need distinct fabrics."
+        doc["scale_out"]["extra"] = {"sites": ["source A", "source B"]}
+        doc["scale_out"]["reference_sites"] = 2
+        self.assertEqual(validate_profile(doc), doc)
+        self.assertEqual(qualification(64, doc)["scale_out"], doc["scale_out"])
+
+    def test_site_checks_cover_both_mapping_and_serialized_snapshot(self):
+        class FieldOnlyInJson(dict):
+            def items(self):
+                yield from super().items()
+                yield "sites", 2
+
+        class FieldOnlyInMapping(dict):
+            def items(self):
+                return ((k, v) for k, v in super().items() if k != "sites")
+
+        doc = load_profile(PROFILES[0])
+        block = doc["scale_out"]
+        for variant in (FieldOnlyInJson(block), FieldOnlyInMapping(block, sites=2)):
+            doc["scale_out"] = variant
+            for check in (validate_profile, lambda profile: qualification(64, profile)):
+                with self.subTest(variant=type(variant).__name__, check=check.__name__):
+                    with self.assertRaisesRegex(FabricQualificationError, r"scale_out\.sites"):
+                        check(doc)
+
+    def test_cli_refuses_site_fields_before_accounting_and_recovers(self):
+        doc = load_profile(HERE / "fabric_profiles" / "hgx-h100-8gpu-400g-roce.json")
+        conflict = {"sites": 2, "single_fabric": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profile.json"
+            for flags in ((), ("--require-fabric",)):
+                args = ("--preset", "harvard-aug2026", "--fabric", str(path), "--json", *flags)
+                path.write_text(json.dumps(doc))
+                clean = cli(*args)
+                self.assertEqual(clean.returncode, 0, clean.stderr)
+                for section, fields in ((None, conflict), ("scale_out", conflict),
+                                        ("scale_up", {"single_fabric": True}), ("storage", {"site_claims": []})):
+                    bad = copy.deepcopy(doc)
+                    (bad if section is None else bad[section]).update(fields)
+                    path.write_text(json.dumps(bad))
+                    with self.subTest(section=section, flags=flags):
+                        result = cli(*args)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
+                        self.assertTrue(result.stderr.startswith("REFUSE:"), result.stderr)
+                        self.assertIn("claim", result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+                path.write_text(json.dumps(doc))
+                recovered = cli(*args)
+                self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                self.assertEqual(recovered.stdout, clean.stdout)
+
     def test_duplicate_json_names_are_refused_at_every_depth(self):
         doc = json.loads(PROFILES[0].read_text())
         original = json.dumps(doc)
@@ -346,10 +420,21 @@ class Qualification(unittest.TestCase):
             if profile:
                 self.assertEqual(q["failure_domains"], doc["failure_domains"])
 
-    def test_rerun_does_not_report_refused_hours(self):
-        output = json.loads((HERE / "fabric_rerun.json").read_text())
+    def test_rerun_reproduces_all_rows_without_reporting_refused_hours(self):
+        # The generator writes beside its own script. Start without a result file.
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            for name in ("fabric_rerun.py", "fabric.py", "stranded_capacity.py"):
+                shutil.copyfile(HERE / name, scratch / name)
+            shutil.copytree(HERE / "fabric_profiles", scratch / "fabric_profiles")
+            run = subprocess.run([sys.executable, "fabric_rerun.py"], cwd=scratch, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            generated = (scratch / "fabric_rerun.json").read_bytes()
+        self.assertEqual(generated, (HERE / "fabric_rerun.json").read_bytes())
+        output = json.loads(generated)
+        self.assertEqual(len(output["rows"]), 24)
         refused = [r for r in output["rows"] if r["fabric_status"].startswith("REFUSED")]
-        self.assertTrue(refused)
+        self.assertEqual(len(refused), 6)
         for row in refused:
             self.assertIsNone(row["usable_gpu_hours"])
             self.assertIsNone(row["stranded_gpu_hours"])
