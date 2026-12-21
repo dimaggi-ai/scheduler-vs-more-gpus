@@ -149,7 +149,7 @@ procurement, clinical, defense or financial safety qualification is implied.
 
 Next increments: time-coupled battery/thermal physics and explicit contact
 providers, fleet cohorts and uncertainty, stronger lifecycle economics, signed
-external evidence and guarded runtime integration. The dimaggi-cto agent owns physical and
+external evidence and guarded runtime integration. The human CTO owns physical and
 technical acceptance; Ronnie independently reproduces qualification; the other
 AI harness reviews the pinned source. Release and website integration remain
 gated on that evidence.
