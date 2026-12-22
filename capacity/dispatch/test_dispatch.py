@@ -944,6 +944,106 @@ class TestDimaggiDispatch(unittest.TestCase):
         self.assertEqual(run1["dispatch"]["refused_pod_routes"], 0)
         self.assertGreater(run1["round_robin"]["refused_pod_routes"], 0)
 
+    def test_circuit_breaker_pure_read_and_stale_timestamp_replay(self) -> None:
+        """Reading eligibility never mutates state; stale outcomes cannot close or re-trip."""
+        cb = CircuitBreaker(failure_threshold=1, recovery_timeout_s=30.0)
+        self.assertEqual(cb.record_timeout(40.0), CircuitState.OPEN)
+        self.assertEqual(cb.trip_count, 1)
+
+        # Pure read at t=70.0 returns HALF_OPEN without mutating internal state.
+        self.assertTrue(cb.allow_request(70.0))
+        self.assertEqual(cb.state_at(69.0), CircuitState.OPEN)
+        self.assertFalse(cb.allow_request(69.0))
+
+        # Stale success at t=50.0 (< 40 + 30) and stale timeout at t=60.0 are ignored.
+        self.assertEqual(cb.record_success(50.0), CircuitState.OPEN)
+        self.assertEqual(cb.state_at(69.0), CircuitState.OPEN)
+        self.assertEqual(cb.record_timeout(60.0), CircuitState.OPEN)
+        self.assertEqual(cb.trip_count, 1)
+
+        # Post-cooldown probe failure at t=70.0 re-opens until t=100.0.
+        self.assertEqual(cb.record_timeout(70.0), CircuitState.OPEN)
+        self.assertEqual(cb.trip_count, 2)
+        self.assertEqual(cb.state_at(99.0), CircuitState.OPEN)
+        self.assertEqual(cb.record_success(99.0), CircuitState.OPEN)
+
+        # Post-cooldown probe success at t=100.0 closes the breaker cleanly.
+        self.assertEqual(cb.state_at(100.0), CircuitState.HALF_OPEN)
+        self.assertEqual(cb.record_success(100.0), CircuitState.CLOSED)
+        # Stale timeout stamped before recovery (t=80.0 < 100.0) is ignored.
+        self.assertEqual(cb.record_timeout(80.0), CircuitState.CLOSED)
+        self.assertEqual(cb.trip_count, 2)
+
+    def test_mutated_pod_telemetry_refused_without_poisoning_fleet(self) -> None:
+        """Corrupted runtime telemetry yields 0 useful capacity and isolates healthy siblings."""
+        pod_bad = CoherentPod(
+            pod_id="pod-bad",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
+            accelerator_count=8,
+            goodput_efficiency=0.92,
+        )
+        pod_ok = CoherentPod(
+            pod_id="pod-ok",
+            fabric_status=FabricStatus.QUALIFIED,
+            role=PodRole.UNIFIED,
+            fabric_profile=_make_qualified_fabric(),
+            accelerator_count=8,
+            goodput_efficiency=0.92,
+        )
+        lb = DynamicLoadBalancer([pod_bad, pod_ok])
+        healthy_single = pod_ok.useful_accelerator_capacity(TEST_WORKLOAD_REQUIREMENTS)
+        self.assertEqual(healthy_single, 7.36)
+
+        for attr, bad_val, expect_raw_none in (
+            ("goodput_efficiency", 2.0, False),
+            ("goodput_efficiency", float("nan"), False),
+            ("rdma_congestion_ratio", -0.1, False),
+            ("rdma_congestion_ratio", 1.5, False),
+            ("queue_depth", -1, False),
+            ("max_queue_depth", 0, False),
+            ("accelerator_count", -8, True),
+            ("accelerator_count", True, True),
+        ):
+            orig = getattr(pod_bad, attr)
+            with self.subTest(attr=attr, bad_val=bad_val):
+                setattr(pod_bad, attr, bad_val)
+                try:
+                    self.assertEqual(
+                        pod_bad.effective_fabric_status(TEST_WORKLOAD_REQUIREMENTS),
+                        (FabricStatus.REFUSED, "pod_telemetry_invalid"),
+                    )
+                    self.assertEqual(
+                        pod_bad.useful_accelerator_capacity(TEST_WORKLOAD_REQUIREMENTS),
+                        0.0,
+                    )
+                    summary = lb.fleet_capacity_summary(TEST_WORKLOAD_REQUIREMENTS)
+                    self.assertEqual(summary["useful_coherent_accelerator_capacity"], healthy_single)
+                    self.assertEqual(summary["refused_pod_reasons"]["pod-bad"], "pod_telemetry_invalid")
+                    if expect_raw_none:
+                        self.assertIsNone(summary["raw_accelerator_count"])
+                    else:
+                        self.assertEqual(summary["raw_accelerator_count"], 16)
+                    dec = lb.route(
+                        InferenceRequest(request_id="req-iso", prefix_hash="p"),
+                        TEST_WORKLOAD_REQUIREMENTS,
+                    )
+                    self.assertEqual(dec.selected_pod_id, "pod-ok")
+                    self.assertEqual(dec.rejected_pods["pod-bad"], "pod_telemetry_invalid")
+                finally:
+                    setattr(pod_bad, attr, orig)
+
+        # Restoring valid telemetry recovers full fleet capacity.
+        restored = lb.fleet_capacity_summary(TEST_WORKLOAD_REQUIREMENTS)
+        self.assertEqual(restored["raw_accelerator_count"], 16)
+        self.assertEqual(restored["useful_coherent_accelerator_capacity"], round(2 * healthy_single, 4))
+
+    def test_simulation_request_count_upper_bound(self) -> None:
+        """Unbounded synthetic request counts are rejected fail-closed."""
+        with self.assertRaisesRegex(RoutingValidationError, "num_requests must be <="):
+            simulate_workload_vs_round_robin(num_requests=dynamic_router.MAX_SIMULATION_REQUESTS + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

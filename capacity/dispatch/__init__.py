@@ -3,6 +3,7 @@
 from .dynamic_router import (
     ASSUMPTIONS_DATE,
     EVIDENCE_CLASS,
+    MAX_SIMULATION_REQUESTS,
     SIMULATION_DISPATCH_REQUIREMENTS,
     CircuitBreaker,
     CircuitState,
@@ -24,6 +25,7 @@ __all__ = [
     "ASSUMPTIONS_DATE",
     "CONTRACT_VERSION",
     "EVIDENCE_CLASS",
+    "MAX_SIMULATION_REQUESTS",
     "SIMULATION_DISPATCH_REQUIREMENTS",
     "CircuitBreaker",
     "CircuitState",

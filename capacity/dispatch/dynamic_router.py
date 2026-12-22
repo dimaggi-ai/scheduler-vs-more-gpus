@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover - direct script execution
 
 ASSUMPTIONS_DATE = "2026-12-12"
 EVIDENCE_CLASS = "SIMULATED"
+MAX_SIMULATION_REQUESTS = 10_000
 
 # ASSUMPTION (SIMULATED, 2026-12-12): synthetic inference-routing workload
 # requirements used only by the offline simulation/benchmark helper.
@@ -195,6 +196,7 @@ class CircuitBreaker:
     _consecutive_failures: int = field(default=0, init=False)
     _half_open_successes: int = field(default=0, init=False)
     _opened_at_s: float | None = field(default=None, init=False)
+    _last_transition_s: float = field(default=0.0, init=False)
     _trip_count: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
@@ -211,40 +213,73 @@ class CircuitBreaker:
         return self._consecutive_failures
 
     def state_at(self, now_s: float) -> CircuitState:
-        """Return effective circuit state at timestamp ``now_s``."""
+        """Pure read returning effective circuit state at timestamp ``now_s``."""
         now = _require_non_negative("now_s", now_s)
         if self._state == CircuitState.OPEN and self._opened_at_s is not None:
             if now - self._opened_at_s >= self.recovery_timeout_s:
-                self._state = CircuitState.HALF_OPEN
-                self._half_open_successes = 0
+                return CircuitState.HALF_OPEN
         return self._state
 
     def allow_request(self, now_s: float) -> bool:
-        """Return True if a request may be dispatched to this pod."""
+        """Pure check returning True if a request may be dispatched to this pod."""
         return self.state_at(now_s) in (CircuitState.CLOSED, CircuitState.HALF_OPEN)
 
     def record_timeout(self, now_s: float) -> CircuitState:
-        """Record an SLO timeout and trip OPEN when threshold is reached."""
+        """Record an SLO timeout and trip OPEN when threshold is reached.
+
+        Stale timeouts stamped before the last state transition or while the
+        circuit is still inside its OPEN cooldown window are ignored.
+        """
         now = _require_non_negative("now_s", now_s)
-        current = self.state_at(now)
-        self._consecutive_failures += 1
-        if current == CircuitState.HALF_OPEN or self._consecutive_failures >= self.failure_threshold:
+        if self._state == CircuitState.OPEN and self._opened_at_s is not None:
+            if now - self._opened_at_s < self.recovery_timeout_s:
+                return CircuitState.OPEN
+            # Post-cooldown HALF_OPEN probe timed out: re-open at ``now``.
+            self._consecutive_failures += 1
             self._state = CircuitState.OPEN
             self._opened_at_s = now
+            self._last_transition_s = now
+            self._half_open_successes = 0
+            self._trip_count += 1
+            return self._state
+
+        if now < self._last_transition_s:
+            return self._state
+
+        self._consecutive_failures += 1
+        if self._state == CircuitState.HALF_OPEN or self._consecutive_failures >= self.failure_threshold:
+            self._state = CircuitState.OPEN
+            self._opened_at_s = now
+            self._last_transition_s = now
             self._half_open_successes = 0
             self._trip_count += 1
         return self._state
 
     def record_success(self, now_s: float) -> CircuitState:
-        """Record an SLO-compliant request and close the circuit on recovery."""
+        """Record an SLO-compliant request and close the circuit on recovery.
+
+        Stale successes stamped before the last state transition or before an
+        OPEN breaker's recovery timeout expires are ignored.
+        """
         now = _require_non_negative("now_s", now_s)
-        current = self.state_at(now)
+        if self._state == CircuitState.OPEN and self._opened_at_s is not None:
+            if now - self._opened_at_s < self.recovery_timeout_s:
+                return CircuitState.OPEN
+            # Post-cooldown probe succeeded; advance HALF_OPEN recovery counter.
+            self._state = CircuitState.HALF_OPEN
+            self._last_transition_s = now
+            self._half_open_successes = 0
+
+        if now < self._last_transition_s:
+            return self._state
+
         self._consecutive_failures = 0
-        if current == CircuitState.HALF_OPEN:
+        if self._state == CircuitState.HALF_OPEN:
             self._half_open_successes += 1
             if self._half_open_successes >= self.half_open_success_threshold:
                 self._state = CircuitState.CLOSED
                 self._opened_at_s = None
+                self._last_transition_s = now
                 self._half_open_successes = 0
         return self._state
 
@@ -281,6 +316,18 @@ class CoherentPod:
         _require_positive_int("accelerator_count", self.accelerator_count)
         _require_unit_interval("goodput_efficiency", self.goodput_efficiency)
 
+    def _telemetry_error(self) -> str | None:
+        """Re-check mutable runtime telemetry fields fail-closed."""
+        try:
+            _require_non_negative_int("queue_depth", self.queue_depth)
+            _require_unit_interval("rdma_congestion_ratio", self.rdma_congestion_ratio)
+            _require_positive_int("max_queue_depth", self.max_queue_depth)
+            _require_positive_int("accelerator_count", self.accelerator_count)
+            _require_unit_interval("goodput_efficiency", self.goodput_efficiency)
+        except RoutingValidationError:
+            return "pod_telemetry_invalid"
+        return None
+
     def effective_fabric_status(
         self,
         workload_requirements: Mapping[str, Any] | None,
@@ -307,6 +354,9 @@ class CoherentPod:
             return (FabricStatus.REFUSED, "scale_up_domain_name_invalid")
         if not _valid_fabric_name(self.fabric_profile.scale_out_network):
             return (FabricStatus.REFUSED, "scale_out_network_name_invalid")
+        telemetry_err = self._telemetry_error()
+        if telemetry_err is not None:
+            return (FabricStatus.REFUSED, telemetry_err)
         return (self.fabric_status, None)
 
     def useful_accelerator_capacity(
@@ -414,7 +464,12 @@ class DynamicLoadBalancer:
         workload_requirements: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
         """Report cluster-level useful capacity alongside raw accelerator counts."""
-        raw_total = sum(p.accelerator_count for p in self._pods.values())
+        raw_total: int | None = 0
+        for p in self._pods.values():
+            if isinstance(p.accelerator_count, bool) or not isinstance(p.accelerator_count, int) or p.accelerator_count <= 0:
+                raw_total = None
+                break
+            raw_total += p.accelerator_count
         useful_total = 0.0
         admitted_dates: dict[str, str] = {}
         refused_reasons: dict[str, str] = {}
@@ -704,6 +759,10 @@ def simulate_workload_vs_round_robin(
     or ``{}`` is passed). All results are synthetic and tagged ``SIMULATED``.
     """
     _require_positive_int("num_requests", num_requests)
+    if num_requests > MAX_SIMULATION_REQUESTS:
+        raise RoutingValidationError(
+            f"num_requests must be <= {MAX_SIMULATION_REQUESTS} (got {num_requests})"
+        )
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise RoutingValidationError("seed must be an int")
 
