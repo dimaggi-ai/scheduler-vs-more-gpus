@@ -1,0 +1,16 @@
+{
+  "evidence": "DERIVED \u00b7 historical attempts",
+  "unit": "Percent of attempts wider than threshold",
+  "source_sha256": "c6e26de8aa9a935883f7191a85de20b327cbc791a621c310700db6893747d6e6",
+  "as_of": "2026-12-13",
+  "results": {
+    "Calibration > 4  (10330/124612)": 8.289731326036016,
+    "Calibration > 8  (1537/124612)": 1.2334285622572465,
+    "Calibration > 16  (251/124612)": 0.20142522389496997,
+    "Calibration > 32  (24/124612)": 0.019259782364459282,
+    "Validation > 4  (3709/26820)": 13.82923191648024,
+    "Validation > 8  (904/26820)": 3.3706189410887397,
+    "Validation > 16  (274/26820)": 1.0216256524981358,
+    "Validation > 32  (48/26820)": 0.1789709172259508
+  }
+}
