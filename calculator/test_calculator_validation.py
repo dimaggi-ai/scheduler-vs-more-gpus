@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from stranded_capacity import LEGACY_PRESET_ALIASES, PRESETS, Scenario, compute, main
+from fabric import qualification
 
 
 class CalculatorValidation(unittest.TestCase):
@@ -59,7 +60,9 @@ class CalculatorValidation(unittest.TestCase):
             with self.subTest(name=name):
                 run = self.cli('--preset', name, '--json')
                 expected = json.dumps(dict(scenario=dataclasses.asdict(scenario),
-                                           result=compute(scenario).as_dict()), indent=2) + '\n'
+                                           result=compute(scenario).as_dict(),
+                                           fabric_qualification=qualification(scenario.gpus, None)),
+                                      indent=2) + '\n'
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(run.stdout, expected)
         for alias, canonical in LEGACY_PRESET_ALIASES.items():
