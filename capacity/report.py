@@ -7,6 +7,7 @@ scheduler-productive GPU-hour and remain scenario estimates, not measurements.
 from __future__ import annotations
 
 from dataclasses import asdict
+import copy
 import hashlib
 import json
 import math
@@ -146,7 +147,7 @@ def replay(raw_config, policy, workloads=None):
         "buckets_gpu_h": buckets,
         "productive_fraction_of_nominal": productive / m.nominal_gpu_h,
         "productive_fraction_of_envelope": productive / m.envelope_gpu_h if m.envelope_gpu_h else None,
-        "workloads": projections, "assumptions": ASSUMPTIONS,
+        "workloads": projections, "assumptions": copy.deepcopy(ASSUMPTIONS),
     }
 
 

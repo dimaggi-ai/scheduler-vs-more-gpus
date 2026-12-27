@@ -90,7 +90,7 @@ def _record_hash(loop: Loop, *, include_durations: bool = False) -> str:
                  (p.fixture_id, p.source, p.licence, p.date, p.sha256))
     if include_durations:
         signature += (sorted((s.id, s.duration_seconds) for s in loop.stages),)
-    return hashlib.sha256(json.dumps(signature, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(signature, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
 def analyze(loop: Loop) -> Analysis:

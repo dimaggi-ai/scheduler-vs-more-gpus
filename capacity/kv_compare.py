@@ -50,7 +50,7 @@ def _bounded(value):
             elif part.isascii() and part.isidentifier():
                 parts.append('.' + part)
             else:
-                parts.append('[' + json.dumps(part, ensure_ascii=True) + ']')
+                parts.append('[' + json.dumps(part, ensure_ascii=True, allow_nan=False) + ']')
         return ''.join(parts)
 
     def visit(item, depth):
