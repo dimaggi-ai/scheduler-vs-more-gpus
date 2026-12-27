@@ -24,6 +24,8 @@ jobs:
           python -m pytest capacity/tests -q
       - name: Orbital planner contracts
         run: python3 -m unittest capacity.orbital.test_orbital -v
+      - name: DIMAGGI Dispatch (coherent-cluster dynamic router)
+        run: python3 -m unittest discover -s capacity/dispatch -p 'test_*.py' -v
       - name: Simulator invariants
         run: cd sim && python3 test_sim.py
       - name: Validation registry (model vs public record)
